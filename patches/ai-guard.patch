@@ -1,0 +1,204 @@
+diff --git a/crates/group/src/group.rs b/crates/group/src/group.rs
+index 4b9efbc..6acaa17 100644
+--- a/crates/group/src/group.rs
++++ b/crates/group/src/group.rs
+@@ -126,6 +126,59 @@ struct FailState {
+     checking: bool,
+ }
+ 
++pub(crate) const GUARDED_PAIR: &str = "AI-Guard";
++
++#[derive(Default)]
++struct PairGuard {
++    epoch: u64,
++    last: Option<Instant>,
++    backup_since: Option<Instant>,
++    failures: u8,
++    recovered: u8,
++}
++
++impl PairGuard {
++    fn observe(&mut self, epoch: u64, primary: bool, backup: bool) -> bool {
++        let now = Instant::now();
++        if self.epoch != epoch
++            || self.last.is_some_and(|at| now.duration_since(at) > Duration::from_secs(30))
++        {
++            self.epoch = epoch;
++            self.last = None;
++            self.failures = 0;
++            self.recovered = 0;
++        }
++        let on_backup = self.backup_since.is_some();
++        let current_ok = if on_backup { backup } else { primary };
++        let alternative_ok = if on_backup { primary } else { backup };
++        if current_ok {
++            self.failures = 0;
++        }
++        if !primary {
++            self.recovered = 0;
++        }
++        if self.last.is_some_and(|at| now.duration_since(at) < Duration::from_secs(5)) {
++            return false;
++        }
++        self.last = Some(now);
++        if !current_ok {
++            self.failures = self.failures.saturating_add(1);
++        }
++        if primary {
++            self.recovered = self.recovered.saturating_add(1);
++        }
++        let stable = self.recovered >= 6
++            && self.backup_since.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(120));
++        if stable || (self.failures >= 3 && alternative_ok) {
++            self.backup_since = (!on_backup).then_some(now);
++            self.failures = 0;
++            self.recovered = 0;
++            return true;
++        }
++        false
++    }
++}
++
+ pub struct Group {
+     parts: GroupParts,
+     members: ArcSwap<Members>,
+@@ -137,6 +190,7 @@ pub struct Group {
+     fast: Mutex<FastState>,
+     fail: Mutex<FailState>,
+     smart: Option<Owner>,
++    pair: Option<Mutex<PairGuard>>,
+     only_direct: bool,
+ }
+ 
+@@ -155,6 +209,7 @@ impl Group {
+             members: ArcSwap::from_pointee(Members::empty(parts.uses.len())),
+             next_members_id: AtomicU64::new(1),
+             health_watch: HealthWatch::new(),
++            pair: None,
+             parts,
+             rebuild: Mutex::default(),
+             health: NodeHealth::default(),
+@@ -166,6 +221,14 @@ impl Group {
+         let members = Arc::new(group.compute());
+         group.only_direct =
+             group.parts.uses.is_empty() && members.only_direct(&group.parts.empty_fallback);
++        if group.name().as_ref() == GUARDED_PAIR
++            && matches!(group.policy(), Policy::Fallback)
++            && group.parts.uses.is_empty()
++            && group.parts.interval > Duration::ZERO
++            && matches!(members.nodes(), [Node::Leaf(_), Node::Leaf(_)])
++        {
++            group.pair = Some(Mutex::default());
++        }
+         group.members.store(members);
+         if group.parts.uses.is_empty() {
+             // `is_current` follows provider versions alone; another reason to recompute needs `own`.
+@@ -271,6 +334,31 @@ impl Group {
+         self.parts.test_timeout
+     }
+ 
++    pub(crate) fn observe_pair(
++        &self,
++        check: &Check,
++        url: &TestUrl,
++        results: &[(&Node, bool)],
++        epoch: u64,
++    ) {
++        let Some(pair) = &self.pair else { return };
++        if url != self.url()
++            || !self.own_check().is_some_and(|own| std::ptr::eq(own.as_ref(), check))
++        {
++            return;
++        }
++        let members = self.members();
++        let [first, second] = members.nodes() else { return };
++        let answer = |node: &Node| results.iter().find(|(n, _)| n.same(node)).map(|(_, ok)| *ok);
++        let (Some(primary), Some(backup)) = (answer(first), answer(second)) else { return };
++        let moved = self.parts.shared.network.publish_on(epoch, || {
++            lock(pair).observe(epoch, primary, backup)
++        });
++        if moved == Some(true) {
++            self.parts.shared.route.moved();
++        }
++    }
++
+     pub(crate) fn own_check(&self) -> Option<&Arc<Check>> {
+         self.parts.own_check.as_ref()
+     }
+@@ -589,6 +677,14 @@ impl Group {
+                         self.parts.shared.route.moved();
+                     }
+                 }
++                if let (Some(pair), [primary, backup]) = (&self.pair, nodes) {
++                    let chosen = if lock(pair).backup_since.is_some() {
++                        backup
++                    } else {
++                        primary
++                    };
++                    return Pick::Node(chosen.clone());
++                }
+                 let node = nodes
+                     .iter()
+                     .find(|node| node.health().alive_for(url))
+diff --git a/crates/group/src/tests/groups.rs b/crates/group/src/tests/groups.rs
+index e8b61a9..be671ba 100644
+--- a/crates/group/src/tests/groups.rs
++++ b/crates/group/src/tests/groups.rs
+@@ -134,6 +134,43 @@ async fn a_fallback_takes_the_first_alive_member() {
+     assert_eq!(rig.leaf("f"), "c");
+ }
+ 
++#[tokio::test(start_paused = true)]
++async fn guarded_pair_uses_complete_rounds_and_holds_the_backup() {
++    let rig = Rig::new(&config(&format!(
++        "  - {{name: AI-Guard, type: fallback, proxies: [a, b], url: '{TEST_URL}', interval: 10, lazy: false}}\n"
++    )));
++    let group = rig.out.group("AI-Guard").unwrap();
++    let check = group.own_check().unwrap();
++    let round = async |a: bool, b: bool| {
++        rig.book.get("a").fail.store(!a, Ordering::SeqCst);
++        rig.book.get("b").fail.store(!b, Ordering::SeqCst);
++        tokio::time::advance(std::time::Duration::from_secs(10)).await;
++        check.check(&rig.out).await;
++        rig.leaf("AI-Guard")
++    };
++    assert_eq!(round(false, true).await, "a");
++    assert_eq!(round(false, true).await, "a");
++    assert_eq!(round(true, true).await, "a");
++    for _ in 0..3 {
++        assert_eq!(round(false, false).await, "a");
++    }
++    assert_eq!(round(false, true).await, "b");
++    for _ in 0..11 {
++        assert_eq!(round(true, true).await, "b");
++    }
++    assert_eq!(round(true, true).await, "a");
++    for _ in 0..2 {
++        assert_eq!(round(false, true).await, "a");
++    }
++    rig.out.network_changed();
++    assert_eq!(round(false, true).await, "a");
++    assert_eq!(round(false, true).await, "a");
++    assert_eq!(round(false, true).await, "b");
++    assert_eq!(round(true, false).await, "b");
++    assert_eq!(round(true, false).await, "b");
++    assert_eq!(round(true, false).await, "a");
++}
++
+ #[tokio::test]
+ async fn a_pinned_fallback_member_is_dropped_once_it_dies() {
+     let rig = Rig::new(&config(&format!(
+diff --git a/crates/group/src/urltest.rs b/crates/group/src/urltest.rs
+index 946b9b9..53e8f6b 100644
+--- a/crates/group/src/urltest.rs
++++ b/crates/group/src/urltest.rs
+@@ -293,6 +293,9 @@ impl Outbounds {
+                 })
+                 .await;
+             let results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
++            if let Some(group) = self.group(crate::group::GUARDED_PAIR) {
++                group.observe_pair(check, url, &results, epoch);
++            }
+             self.feed_smart(url, &results, epoch);
+         }
+         self.shared.request_refresh();
