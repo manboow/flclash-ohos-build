@@ -59,22 +59,35 @@ index a3dfc91..477edc4 100644
      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
        dialogs.showBanner(message, level: BannerLevel.error);
      }
+diff --git a/lib/providers/action.dart b/lib/providers/action.dart
+index 1123c27..76eaa13 100644
+--- a/lib/providers/action.dart
++++ b/lib/providers/action.dart
+@@ -23,6 +23,7 @@ import 'package:fl_clash/models/models.dart';
+ import 'package:fl_clash/plugins/app.dart';
+ import 'package:fl_clash/plugins/service.dart';
+ import 'package:fl_clash/providers/actions/setup_apply.dart';
++import 'package:fl_clash/providers/actions/setup_ohos.dart';
+ import 'package:fl_clash/providers/actions/setup_profile.dart';
+ import 'package:fl_clash/providers/actions/setup_run.dart';
+ import 'package:fl_clash/providers/actions/setup_runtime.dart';
 diff --git a/lib/providers/actions/setup.dart b/lib/providers/actions/setup.dart
-index c19e2b0..7ef30ca 100644
+index c19e2b0..f815640 100644
 --- a/lib/providers/actions/setup.dart
 +++ b/lib/providers/actions/setup.dart
-@@ -138,15 +138,25 @@ class SetupAction extends _$SetupAction
-               message: ServiceFailure.service.label,
-             );
-           }
-+          final runTime = await service.ohosGetRunTime();
-+          if (runTime <= 0) {
-+            await setListening(false);
-+            throw CoreMethodException(
-+              code: 'service_refused',
-+              message: ServiceFailure.service.label,
-+            );
-+          }
+@@ -130,24 +130,13 @@ class SetupAction extends _$SetupAction
+           if (!wanted()) return;
+           final refused = await service.syncState(ref.read(sharedStateProvider));
+           if (refused.isNotEmpty) throw StateError(refused);
+-          await setListening(true);
+-          if (!await service.ohosStart()) {
+-            await setListening(false);
+-            throw CoreMethodException(
+-              code: 'service_refused',
+-              message: ServiceFailure.service.label,
+-            );
+-          }
++          final startedAt = await startOhosRun(service, setListening);
 +          if (!wanted()) return;
            unawaited(app?.setBackgroundRunning(true));
            run.phase = DispatchPhase.sent;
@@ -83,18 +96,14 @@ index c19e2b0..7ef30ca 100644
 -            runTime > 0 ? DateTime.fromMillisecondsSinceEpoch(runTime) : clock.now(),
 -            show: wanted(),
 -          );
-+          _confirm(DateTime.fromMillisecondsSinceEpoch(runTime));
++          _confirm(startedAt);
          } else {
 -          await service.ohosStop();
-+          if (!await service.ohosStop()) {
-+            throw CoreMethodException(
-+              code: 'service_refused',
-+              message: ServiceFailure.service.label,
-+            );
-+          }
-           await setListening(false);
+-          await setListening(false);
++          await stopOhosRun(service, setListening);
            unawaited(app?.setBackgroundRunning(false));
            if (!run.running) run.phase = DispatchPhase.stopped;
+           _confirm(null, show: wanted());
 diff --git a/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets b/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
 index e62786a..5f9dcb4 100644
 --- a/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
@@ -571,3 +580,119 @@ index 4fcaef4..faa6616 100644
      const callback = new ResultStub(running ? 'handleStart' : 'handleStop', finish)
      const request = running
        ? this.parent.handleStartService(globalState.state?.vpnOptions ?? new VpnOptions(), previous, callback)
+diff --git a/lib/providers/actions/setup_ohos.dart b/lib/providers/actions/setup_ohos.dart
+new file mode 100644
+index 0000000..1c2a23a
+--- /dev/null
++++ b/lib/providers/actions/setup_ohos.dart
+@@ -0,0 +1,37 @@
++import 'package:fl_clash/common/app_localizations.dart';
++import 'package:fl_clash/core/api/errors.dart';
++import 'package:fl_clash/plugins/service.dart';
++
++Future<DateTime> startOhosRun(
++  Service service,
++  Future<void> Function(bool) setListening,
++) async {
++  await setListening(true);
++  try {
++    final started = await service.ohosStart();
++    final runTime = started ? await service.ohosGetRunTime() : 0;
++    if (runTime <= 0) {
++      throw CoreMethodException(
++        code: 'service_refused',
++        message: currentAppLocalizations.vpnServiceStartFailed,
++      );
++    }
++    return DateTime.fromMillisecondsSinceEpoch(runTime);
++  } catch (_) {
++    await setListening(false);
++    rethrow;
++  }
++}
++
++Future<void> stopOhosRun(
++  Service service,
++  Future<void> Function(bool) setListening,
++) async {
++  if (!await service.ohosStop()) {
++    throw CoreMethodException(
++      code: 'service_refused',
++      message: currentAppLocalizations.serviceFailed,
++    );
++  }
++  await setListening(false);
++}
+diff --git a/test/providers/setup_ohos_test.dart b/test/providers/setup_ohos_test.dart
+new file mode 100644
+index 0000000..efab2b6
+--- /dev/null
++++ b/test/providers/setup_ohos_test.dart
+@@ -0,0 +1,67 @@
++import 'package:fl_clash/core/api/errors.dart';
++import 'package:fl_clash/plugins/service.dart';
++import 'package:fl_clash/providers/actions/setup_ohos.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++
++class _Service extends Mock implements Service {}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  late _Service service;
++  final transitions = <bool>[];
++  Future<void> listen(bool enabled) async {
++    transitions.add(enabled);
++  }
++
++  setUp(() {
++    service = _Service();
++    transitions.clear();
++  });
++
++  test('OHOS confirms the timestamp and stops after acknowledgement', () async {
++    when(service.ohosStart).thenAnswer((_) async => true);
++    when(service.ohosGetRunTime).thenAnswer((_) async => 12345);
++    when(service.ohosStop).thenAnswer((_) async => true);
++    final start = await startOhosRun(service, listen);
++    expect(start.millisecondsSinceEpoch, 12345);
++    expect(transitions, [true]);
++    await stopOhosRun(service, listen);
++    expect(transitions, [true, false]);
++  });
++
++  test('OHOS refused start skips the time query', () async {
++    when(service.ohosStart).thenAnswer((_) async => false);
++    await expectLater(
++      startOhosRun(service, listen),
++      throwsA(isA<CoreMethodException>()),
++    );
++    verifyNever(service.ohosGetRunTime);
++    expect(transitions, [true, false]);
++  });
++
++  test('OHOS zero runtime rolls back listeners', () async {
++    when(service.ohosStart).thenAnswer((_) async => true);
++    when(service.ohosGetRunTime).thenAnswer((_) async => 0);
++    await expectLater(
++      startOhosRun(service, listen),
++      throwsA(isA<CoreMethodException>()),
++    );
++    expect(transitions, [true, false]);
++  });
++
++  test('OHOS transport error rolls back listeners', () async {
++    when(service.ohosStart).thenThrow(StateError('not connected'));
++    await expectLater(startOhosRun(service, listen), throwsStateError);
++    expect(transitions, [true, false]);
++  });
++
++  test('OHOS refused stop leaves listeners alone', () async {
++    when(service.ohosStop).thenAnswer((_) async => false);
++    await expectLater(
++      stopOhosRun(service, listen),
++      throwsA(isA<CoreMethodException>()),
++    );
++    expect(transitions, isEmpty);
++  });
++}
