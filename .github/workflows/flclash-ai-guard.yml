@@ -853,13 +853,28 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ohos-arm64-v2
+          save-on-failure: true
           workspaces: |
             concord
             plugins/native/rust
           cache-directories: .dart_tool/hooks_runner
       - name: Test guarded fallback and ordinary groups
         working-directory: concord
-        run: cargo test --locked -p concord-group
+        id: groups
+        run: |
+          set -o pipefail
+          cargo test --locked -p concord-group 2>&1 | tee "$RUNNER_TEMP/group-test.log" || {
+            reason=$(grep -E 'error\[|^error:|panicked at|^test .*FAILED|^  (left|right):' "$RUNNER_TEMP/group-test.log" | head -5 | tr -cs 'a-zA-Z0-9. _-' '-' | cut -c1-180)
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            exit 1
+          }
+      - name: Save group test diagnostic
+        if: failure() && steps.groups.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: group-test-${{ steps.groups.outputs.reason }}
+          path: ${{ runner.temp }}/group-test.log
+          retention-days: 2
       - name: Cache OpenHarmony Go toolchain
         id: cache-ohos-go
         uses: actions/cache@v4
