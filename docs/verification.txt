@@ -1,0 +1,145 @@
+FlClash 鸿蒙 zza 个人版 · 构建和验证记录
+应用内版本 v0.9.7 Fo zza personally
+鸿蒙包名 com.follow.clashzza，系统版本 0.9.7，构建号 2026122201
+ARM64 Release，未签名。HoKit 的 verify-app 在原文件上报告缺少签名块，符合重签前预期。
+上游固定版本 178e263dd23200ca2ebd667a0f850e8867f6650f
+Concord 75f4014f32e149732979cf167485820199263400
+prism_ui c661c8040033daac613f12e8bedae0f4d061e69f
+私有仓库 ce9ebe803266d25c3bb104095053ecf3926170ed
+https://github.com/manboow/flclash-ohos-build/actions/runs/51628042272
+
+构建过程与测试
+第 4 次运行分开执行内核测试和原生库编译。cargo test --locked -p concord-group 结果为 350 项通过、0 失败、3 忽略，含 guarded_pair_uses_complete_rounds_and_holds_the_backup。3 项为原测试中的报告和计时测试。
+https://github.com/manboow/flclash-ohos-build/actions/runs/51577331179/job/159445690983
+原生库任务 159445690586 成功。安装包中 libconcord.so、libconcord_tsnet.so 与 ARM64 构建产物完全相同。内核补丁未变，个人版运行复用该产物，内核两项显示 skipped。
+第 5 次运行验证了修复后的应用和原始包名。第 6 次运行发现带空格的版本名被工具链改回数字形式，未向用户交付该轮 HAP。最终版本将个人标记保留在界面和文件名中。
+最终 Flutter 任务 https://github.com/manboow/flclash-ohos-build/actions/runs/51628042272/job/159580139739
+依次为依赖解析、静态分析、定向回归、个人版专测、桌面保存复测和普通构建参数的完整 Flutter 测试。波浪号后为跳过项。
+flutter pub get succeeded on attempt 1
+info • Use 'const' for final variables initialized to a constant value. Try replacing 'final' with 'const' • test/widgets/personal_build_test.dart:50:5 • prefer_const_declarations
+info • Use 'const' for final variables initialized to a constant value. Try replacing 'final' with 'const' • test/widgets/personal_build_test.dart:51:5 • prefer_const_declarations
+2 issues found. (ran in 37.9s)
+00:12 +26: All tests passed!
+00:01 +5: All tests passed!
+00:04 +1: All tests passed!
+27:20 +6853 ~86: All tests passed!
+使用 FLCLASH_PERSONAL=true 的专项用例如下。
+00:00 +0: personal build disables checks even after restoring old settings
+00:00 +1: personal About page shows the label without updater controls
+00:01 +2: personal label is independent of the upstream release tag
+00:01 +3: automatic, manual and developer update actions stay idle
+00:01 +4: release channels and downloads stop before network access
+最终 HAP 任务 https://github.com/manboow/flclash-ohos-build/actions/runs/51628042272/job/159580140357
+flutter build hap --release --target-platform ohos-arm64 --no-codesign 退出码为 0。打包日志含旧 API 兼容性和潜在异常警告，见源码审查。
+GitHub Artifact 17786216208，ZIP sha256:bcf4979b2d38449ea070040c7e6e626600a5ee31f161e156f92542187883d6e8
+
+未签名 HAP 独立复验
+Flutter AOT 后的两列数字是第 5 次构建与最终个人版中对应字符串出现的次数。该比对不能代替真机抓取网络请求。
+PASS CI archive and unsigned HAP hashes
+PASS bundle, version, VPN, permissions, CRC
+PASS libcore.so 216216 2860d7ceb0194ba8957f90c740de4f68f1a9a0c44cc71e4c7ab3fc07e2af2670
+PASS libflutter.so 18414064 ef0a97619ef4057e2d63f038e8bfedbc651d7eaba7f0431af3c4b350bd53e2aa
+PASS libapp.so 18334680 a1e1429d48e83ba5a7dc1a70afc81ddf61b85ca9d2cd5e4ba23b0f2ba67b6f76
+PASS libconcord.so 37077712 2c8d8975b1fce92642b4bd177384c985ca9d036a13748b917c97db06467daf9b
+PASS libconcord_tsnet.so 17020624 5e9072ecf550ac1fa12f60caf0c90ec3b115242488bc88aeef176e2a5bc15eea
+PASS Flutter, ArkTS, Concord differ from upstream
+PASS module.json, pack.info, startup and widget: com.follow.clashzza 0.9.7 2026122201
+Flutter AOT /releases/latest 2 -> 0
+Flutter AOT /releases.atom 1 -> 0
+Flutter AOT checkForUpdate failed 1 -> 0
+Flutter AOT api.github.com/repos/ 2 -> 0
+PASS personal version label in AOT
+PASS Flutter/ArkTS channel names
+PASS 304 matching paths, identical permissions, equivalent geo data
+Changed payloads: module.json, libs/arm64-v8a/libconcord.so, libs/arm64-v8a/libapp.so, libs/arm64-v8a/libcore.so, resources/base/profile/startup_config.json, ets/widgets.abc, ets/modules.abc, pack.info
+PASS AI-Guard native marker
+PASS new ArkTS markers: Background task failed, VPN reply failed, Continuous task cancelled by system or user
+PASS no embedded keystore/profile files by suffix
+Verified libconcord_tsnet.so SHA-256 5e9072ecf550ac1fa12f60caf0c90ec3b115242488bc88aeef176e2a5bc15eea in libconcord.so
+libconcord_tsnet.so ELF: soname='libconcord_tsnet.so' tlsdesc=1 tls_tprel=0 dt_flags=0xa dt_flags_1=0x9 global=False
+FlClash-0.9.7 Fo zza personally-ohos-AI-Guard-arm64-unsigned.hap 52962940 9e8e55ef07747e91d1aae8c73176b96ee8c8f58bb3a35b0e1cef09c576d7dbfc
+PASS AI-Guard 0.9.7 build ce9ebe8, 13 checked entries match. Signing status is not checked.
+PASS upstream rejected by pwsh.exe
+PASS previous build rejected
+
+本机复验 · 原包、补丁与交付文件
+从附件 ZIP 单独取出原始文件，应用补丁并对比工作区，再反向恢复。反向恢复会将上游原有的一行行尾空格写回。
+PASS git diff --check 及 build-linux.sh 的 sh -n 语法检查。未在本机运行 Linux 构建脚本。
+Original ZIP SHA256 20b789c75054734a004c53a60a6f275e4d634c13a1ba734fc8973b30be5e43fb
+PASS apply 10-app.patch
+  exact lib/bootstrap.dart
+  exact lib/common/app_update.dart
+  exact lib/common/request.dart
+  exact lib/manager/core_manager.dart
+  exact lib/providers/action.dart
+  exact lib/providers/actions/setup.dart
+  exact lib/providers/actions/update.dart
+  exact lib/providers/config.dart
+  exact lib/views/about.dart
+  exact lib/views/developer.dart
+  exact ohos/AppScope/app.json5
+  exact ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
+  exact ohos/entry/src/main/ets/managers/NetworkManager.ets
+  exact ohos/entry/src/main/ets/managers/NotificationManager.ets
+  exact ohos/entry/src/main/ets/plugins/ServicePlugin.ets
+  exact ohos/entry/src/main/ets/widget/pages/WidgetCard.ets
+  exact test/widgets/personal_build_test.dart
+  exact lib/providers/actions/setup_ohos.dart
+  exact test/providers/setup_ohos_test.dart
+PASS apply 30-ci.patch
+  exact .github/workflows/build-ohos.yml
+PASS apply concord_ohos.patch
+PASS apply prism_ui_ohos.patch
+PASS apply 20-ai-guard.patch
+  exact crates/group/src/group.rs
+  exact crates/group/src/tests/groups.rs
+  exact crates/group/src/urltest.rs
+PASS reverse restores all original files and removes 3 new files
+PASS guard matches CI copy
+PASS YAML structure and routing 01-primary.yaml
+PASS YAML structure and routing 02-concord.yaml
+PASS YAML structure and routing 03-mihomo.yaml
+PASS workflow YAML + guard steps
+PASS split workflow, pinned base commit, guard hash, Flutter and HAP checks
+PASS top, DNS and group keys match Concord T0 lists; per template 6 AI routes, 3 general routes and placeholder checks
+PASS personal build flag, version and both widget intents, personal tests in CI
+✔ Wi-Fi loss and cellular arrival coalesce, identical DNS still resets once (35.2937ms)
+✔ VPN ignored, empty DNS still tracks interface, recovery resets once (5.8017ms)
+✔ DNS only, IPv6, duplicate addresses (3.6022ms)
+✔ failed updates back off and stop, new events recover (3.204ms)
+✔ only one network RPC in flight (4.7034ms)
+✔ background task is idempotent and released on stop (4.3233ms)
+✔ cancellation never rearms an automatic retry (2.2482ms)
+✔ overlapping start and stop finish in order (5.3958ms)
+✔ failed start destroys old VPN before retry (2.613ms)
+✔ closing rejects queued start (2.0808ms)
+✔ switching to proxy mode releases the old TUN without creating a replacement (2.8649ms)
+✔ plugin serializes requests, acknowledges once and handles idempotent calls (1.7637ms)
+✔ plugin rejects start on timeout and late callbacks cannot overwrite the next start (1.0826ms)
+✔ stale runtime read cannot overwrite an acknowledged transition (0.9583ms)
+✔ stop RPC rejection preserves runtime and permits a retry (1.1351ms)
+✔ extension disconnect ends a pending start and emits one stop event (1.2217ms)
+✔ shutdown cancels an in-flight start even when its callback comes back late (1.1244ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 84.1322
+PASS acceptance checklist: 22 cases, fresh state, edits, restore, export, reset, storage unavailable
+PASS rejected FlClash-0.9.7-ohos-arm64-unsigned.hap
+PASS rejected FlClash-0.9.7-ohos-AI-Guard-arm64-unsigned.hap
+PASS CI-overlay.zip 的 21 个文件与源码副本、文档提交清单相符。
+PASS CI-private.zip 的三份文件与私有仓库提交 ce9ebe803266d25c3bb104095053ecf3926170ed 一致。
+a8ab7b97ef961179464169cce405ed16430d12702476627b4955d484d63577a8  .github/workflows/flclash-ai-guard.yml
+781359fccf6451291d7238456c7b36c2ef855c74a6f628ddb5dd0f29ecbde525  patches/app.patch
+5e1774b2d3c1dbcdad85e02eb789321523e617e0d720c120178cb428f319ff29  patches/ai-guard.patch
+Node 通过去除类型、替换平台接口模拟运行 ArkTS 代码。它不能复现系统调度、授权和真实网络。YAML 校验覆盖语法、组引用、选路和关键参数。
+
+
+范围说明
+• 产物为未签名包。未调用开发者账号、证书或签名服务，未安装到手机。设备和开发者 Profile 是否支持全部权限仍需核实。没有验证锁屏、切网、晚高峰或 AI 长连接的真实表现。
+• 未使用真实节点参数，未连接或修改 VPS。未执行 concord -t 或 mihomo -t，未验证端到端 DNS、探测状态码或备用入站。请先替换本地模板的占位符。
+• GitHub 构建是 Linux 上的 Flutter 鸿蒙分支、Concord 组测试和 ARM64 Release 打包。未在本机执行完整开发环境的 dart run tool/test.dart、Cargo 全工作区测试、fmt、clippy 或 Linux 备用构建脚本。

@@ -1,0 +1,81 @@
+name: Verify and archive Fo zza personally 0.9.7
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/archive-zza-097.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency: archive-zza-097
+jobs:
+  archive:
+    if: github.event.repository.private == true && github.repository == 'manboow/flclash-ohos-build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: v0.9.7-zza.1
+      APP: FlClash-0.9.7-Fo-zza-personally-ohos-AI-Guard-arm64-unsigned.hap
+      BUILD_SHA: ce9ebe803266d25c3bb104095053ecf3926170ed
+      SOURCE: FlClash-zza-0.9.7-source.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify pinned build inputs and original private artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51628042272" --jq '.head_sha + " " + .conclusion')" = "$BUILD_SHA success"
+          echo 'a8ab7b97ef961179464169cce405ed16430d12702476627b4955d484d63577a8  .github/workflows/flclash-ai-guard.yml' | sha256sum -c -
+          echo '781359fccf6451291d7238456c7b36c2ef855c74a6f628ddb5dd0f29ecbde525  patches/app.patch' | sha256sum -c -
+          echo '5e1774b2d3c1dbcdad85e02eb789321523e617e0d720c120178cb428f319ff29  patches/ai-guard.patch' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17786216208/zip" > original.zip
+          echo 'bcf4979b2d38449ea070040c7e6e626600a5ee31f161e156f92542187883d6e8  original.zip' | sha256sum -c -
+          unzip -p original.zip 'FlClash-0.9.7 Fo zza personally-ohos-AI-Guard-arm64-unsigned.hap' > "$APP"
+          sha256sum -c version/0.9.7-zza/SHA256SUMS
+      - name: Fetch the exact upstream tree and submodules
+        uses: actions/checkout@v4
+        with:
+          repository: Kepler16f/FlClash-ohos
+          ref: 178e263dd23200ca2ebd667a0f850e8867f6650f
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Reconstruct, test and archive the source
+        run: |
+          set -euo pipefail
+          bash tools/prepare-source.sh source
+          node tools/test-arkts.cjs source
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=.git -cf - source | gzip -n > "$SOURCE"
+          python3 - "$SOURCE" <<'PY'
+          import sys, tarfile
+          with tarfile.open(sys.argv[1]) as archive:
+              names = set(archive.getnames())
+              assert not any('.git' in n.split('/') for n in names)
+              for name in ['source/LICENSE', 'source/concord/Cargo.toml', 'source/plugins/prism_ui/pubspec.yaml', 'source/test/widgets/personal_build_test.dart']:
+                  assert name in names, name
+              print("Verified", len(names), "source entries")
+          PY
+          sha256sum "$APP" "$SOURCE" | tee SHA256SUMS
+      - name: Store privately and verify the downloadable files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$TAG" "$APP" "$SOURCE" SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "FlClash 0.9.7 Fo zza personally · ARM64" \
+              --notes-file version/0.9.7-zza/notes.md
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,assets --jq '{url,tagName,isDraft,assets:[.assets[] | {name,size}]}'
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir verify
+          cmp SHA256SUMS verify/SHA256SUMS
+          (cd verify && sha256sum -c SHA256SUMS)
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
