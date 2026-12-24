@@ -11,7 +11,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-zza
   cancel-in-progress: false
 env:
   CARGO_PROFILE_TEST_DEBUG: '0'
@@ -83,7 +83,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ohos-arm64-test-v4
-          save-on-failure: true
           workspaces: |
             concord
             plugins/native/rust
@@ -170,7 +169,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ohos-arm64-arm-v4
-          save-on-failure: true
           workspaces: |
             concord
             plugins/native/rust
@@ -314,7 +312,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ohos-arm64-flutter-v4
-          save-on-failure: true
           workspaces: |
             concord
             plugins/native/rust
@@ -409,7 +406,8 @@ jobs:
           cp pubspec.yaml pubspec.yaml.bak
           trap 'mv pubspec.yaml.bak pubspec.yaml' EXIT
           yq -i '.hooks.user_defines.setup.build_assets = false' pubspec.yaml
-          flutter test --reporter expanded test/lint/length_ratchet_test.dart test/providers/setup_ohos_test.dart
+          flutter test --reporter expanded test/lint/length_ratchet_test.dart test/providers/setup_ohos_test.dart test/common/release_version_test.dart
+          flutter test --reporter expanded --dart-define=FLCLASH_PERSONAL=true test/widgets/personal_build_test.dart
           flutter test --reporter expanded test/pages/home_test.dart --plain-name 'pending profile save blocks reentry and back'
       - name: Run full Flutter suite
         run: |
@@ -486,7 +484,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ohos-arm64-flutter-v4
-          save-on-failure: true
           workspaces: |
             concord
             plugins/native/rust
@@ -587,14 +584,14 @@ jobs:
       - name: Build HarmonyOS NEXT HAP (ohos-arm64)
         run: |
           VERSION=$(grep -m1 '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*//; s/\+.*$//')
-          BUILD_NAME="${VERSION%%-*}"
+          BUILD_NAME=$(python3 -c 'import json; print(json.load(open("ohos/AppScope/app.json5"))["app"]["versionName"])')
           BUILD_NUMBER=$(grep -m1 '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*[^+]*\+//')
           echo "Building FlClash version=$VERSION buildName=$BUILD_NAME build=$BUILD_NUMBER"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
           set +e
           flutter build hap --release --target-platform ohos-arm64 --no-codesign \
-            --dart-define=APP_ENV=stable \
+            --dart-define=APP_ENV=stable --dart-define=FLCLASH_PERSONAL=true \
             --dart-define=RELEASE_TAG="v${VERSION}" \
             --build-name="$BUILD_NAME" \
             --build-number="$BUILD_NUMBER" \
@@ -614,8 +611,18 @@ jobs:
             exit 1
           fi
 
+          python3 - "$HAP" <<'PY'
+          import json, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              app = json.loads(z.read("module.json"))["app"]
+              print("HAP:", app["bundleName"], app["versionName"], app["versionCode"])
+              assert app["bundleName"] == "com.follow.clashzza"
+              assert app["versionName"] == "0.9.7 Fo zza personally"
+              assert app["versionCode"] == 2026122201
+              assert b"com.follow.clashzza" in z.read("ets/widgets.abc")
+          PY
           mkdir -p dist
-          HAP_NAME="FlClash-${VERSION}-AI-Guard-arm64-unsigned.hap"
+          HAP_NAME="FlClash-${VERSION}-AI-Guard-zza-arm64-unsigned.hap"
           CHECKSUMS_NAME="FlClash-${VERSION}-SHA256SUMS"
           cp "$HAP" "dist/$HAP_NAME"
           python3 .github/ohos_tsnet.py verify "dist/$HAP_NAME"
@@ -630,7 +637,7 @@ jobs:
       - name: Upload HAP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FlClash-AI-Guard-unsigned
+          name: FlClash-AI-Guard-zza-unsigned
           path: |
             dist/*.hap
             dist/SHA256SUMS

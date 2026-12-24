@@ -1,3 +1,82 @@
+diff --git a/lib/bootstrap.dart b/lib/bootstrap.dart
+index 76797e5..661ad53 100644
+--- a/lib/bootstrap.dart
++++ b/lib/bootstrap.dart
+@@ -182,8 +182,10 @@ class Bootstrap {
+ 
+   Future<void> _initApp() async {
+     unawaited(_container.read(systemActionProvider.notifier).updateTray());
+-    unawaited(_container.read(updateActionProvider.notifier).settle());
+-    unawaited(_container.read(updateActionProvider.notifier).checkUpdate());
++    if (appUpdatesEnabled) {
++      unawaited(_container.read(updateActionProvider.notifier).settle());
++      unawaited(_container.read(updateActionProvider.notifier).checkUpdate());
++    }
+     unawaited(
+       autoLaunch?.updateStatus(_container.read(appSettingProvider).autoLaunch),
+     );
+diff --git a/lib/common/app_update.dart b/lib/common/app_update.dart
+index bb9f3a7..cc2b670 100644
+--- a/lib/common/app_update.dart
++++ b/lib/common/app_update.dart
+@@ -101,6 +101,9 @@ App? Function() resolveApkInstaller = () => app;
+ 
+ App? get apkInstaller => resolveApkInstaller();
+ 
++const _personalBuild = bool.fromEnvironment('FLCLASH_PERSONAL');
++bool get appUpdatesEnabled => !_personalBuild && !system.isOhos;
++
+ const _builtReleaseTag = String.fromEnvironment('RELEASE_TAG');
+ 
+ /// A prerelease build carries only `X.Y.Z` as its version name, so the tag
+@@ -118,7 +121,10 @@ ReleaseVersion installedReleaseVersion(
+ String installedVersionLabel(
+   String packageVersion, {
+   String builtTag = _builtReleaseTag,
+-}) => ReleaseVersion.tryParse(builtTag)?.toString() ?? 'v$packageVersion';
++}) {
++  if (packageVersion.endsWith(' Fo zza personally')) return 'v$packageVersion';
++  return ReleaseVersion.tryParse(builtTag)?.toString() ?? 'v$packageVersion';
++}
+ 
+ /// The installed version as the update card sets it beside a tag without its
+ /// leading `v`.
+diff --git a/lib/common/request.dart b/lib/common/request.dart
+index d36d3c4..2f03add 100644
+--- a/lib/common/request.dart
++++ b/lib/common/request.dart
+@@ -112,6 +112,7 @@ class Request {
+     UpdateChannel channel, {
+     required String installedVersion,
+   }) async {
++    if (!appUpdatesEnabled) return null;
+     final release = await newestRelease(channel);
+     final remote = ReleaseVersion.tryParse(release['tag_name'] as String);
+     final installed = installedReleaseVersion(installedVersion);
+@@ -129,6 +130,7 @@ class Request {
+   /// feed answers without the hourly API quota but carries no release body,
+   /// and holds only GitHub's ten newest entries, so each can be probed.
+   Future<Map<String, dynamic>> newestOfAllReleases() async {
++    if (!appUpdatesEnabled) throw UnsupportedError('App updates disabled');
+     try {
+       for (var page = 1; page <= _releasePages; page++) {
+         final response = await dio.get<List<dynamic>>(
+@@ -197,6 +199,7 @@ class Request {
+ 
+   /// The release page redirect still answers once the hourly API quota is spent.
+   Future<Map<String, dynamic>> latestRelease() async {
++    if (!appUpdatesEnabled) throw UnsupportedError('App updates disabled');
+     try {
+       final response = await dio.get<Map<String, dynamic>>(
+         'https://api.github.com/repos/$repository/releases/latest',
+@@ -232,6 +235,7 @@ class Request {
+     ProgressCallback? onReceiveProgress,
+     CancelToken? cancelToken,
+   }) async {
++    if (!appUpdatesEnabled) throw UnsupportedError('App updates disabled');
+     final checksums = updateChecksumsName(tag);
+     final sums = await _releaseFile(
+       checksums,
 diff --git a/lib/manager/core_manager.dart b/lib/manager/core_manager.dart
 index a3dfc91..477edc4 100644
 --- a/lib/manager/core_manager.dart
@@ -104,6 +183,211 @@ index c19e2b0..f815640 100644
            unawaited(app?.setBackgroundRunning(false));
            if (!run.running) run.phase = DispatchPhase.stopped;
            _confirm(null, show: wanted());
+diff --git a/lib/providers/actions/update.dart b/lib/providers/actions/update.dart
+index f968db8..299e289 100644
+--- a/lib/providers/actions/update.dart
++++ b/lib/providers/actions/update.dart
+@@ -15,6 +15,7 @@ class UpdateAction extends _$UpdateAction {
+   /// The only way in: whatever is already going on answers it, so there is
+   /// never a second request, prompt or download.
+   Future<UpdateCheckOutcome> checkUpdate({bool user = false}) {
++    if (!appUpdatesEnabled) return Future.value(UpdateCheckOutcome.settled);
+     switch (_state) {
+       case UpdateChecking(user: final asked):
+         if (user && !asked) {
+@@ -124,6 +125,7 @@ class UpdateAction extends _$UpdateAction {
+ 
+   /// Downloads the latest release for this build even when it is not newer.
+   Future<void> testDownload() async {
++    if (!appUpdatesEnabled) return;
+     final asset = selfUpdateAsset;
+     if (asset == null || _state is! UpdateIdle) return;
+     _state = const UpdateChecking(user: true);
+@@ -265,6 +267,7 @@ class UpdateAction extends _$UpdateAction {
+   }
+ 
+   Future<void> install() async {
++    if (!appUpdatesEnabled) return;
+     final download = _state;
+     if (download is! UpdateReady) return;
+     if (apkInstaller case final android?) {
+diff --git a/lib/providers/config.dart b/lib/providers/config.dart
+index 70dc6d8..67d9741 100644
+--- a/lib/providers/config.dart
++++ b/lib/providers/config.dart
+@@ -5,11 +5,14 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
+ 
+ part 'generated/config.g.dart';
+ 
++AppSettingProps _appSettingsForBuild(AppSettingProps settings) =>
++    appUpdatesEnabled ? settings : settings.copyWith(autoCheckUpdate: false);
++
+ @riverpod
+ class AppSetting extends _$AppSetting with AutoDisposeNotifierMixin {
+   @override
+   AppSettingProps build() {
+-    return const AppSettingProps();
++    return _appSettingsForBuild(const AppSettingProps());
+   }
+ }
+ 
+@@ -149,7 +152,9 @@ Config _config(Ref ref) {
+ }
+ 
+ void writeConfig(Ref ref, Config config) {
+-  ref.read(appSettingProvider.notifier).value = config.appSettingProps;
++  ref.read(appSettingProvider.notifier).value = _appSettingsForBuild(
++    config.appSettingProps,
++  );
+   ref.read(windowSettingProvider.notifier).value = config.windowProps;
+   ref.read(vpnSettingProvider.notifier).value = config.vpnProps;
+   ref.read(networkSettingProvider.notifier).value = config.networkProps;
+@@ -167,7 +172,9 @@ void writeConfig(Ref ref, Config config) {
+ 
+ List<Override> buildConfigOverrides(Config config) {
+   return [
+-    appSettingProvider.overrideWithBuild((_, _) => config.appSettingProps),
++    appSettingProvider.overrideWithBuild(
++      (_, _) => _appSettingsForBuild(config.appSettingProps),
++    ),
+     windowSettingProvider.overrideWithBuild((_, _) => config.windowProps),
+     vpnSettingProvider.overrideWithBuild((_, _) => config.vpnProps),
+     networkSettingProvider.overrideWithBuild((_, _) => config.networkProps),
+diff --git a/lib/views/about.dart b/lib/views/about.dart
+index 26a0c81..050daeb 100644
+--- a/lib/views/about.dart
++++ b/lib/views/about.dart
+@@ -130,9 +130,11 @@ class AboutView extends ConsumerWidget {
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
+     final appLocalizations = context.appLocalizations;
+-    final isLoading = ref.watch(
+-      appUpdateStateProvider.select((state) => state is UpdateChecking),
+-    );
++    final isLoading =
++        appUpdatesEnabled &&
++        ref.watch(
++          appUpdateStateProvider.select((state) => state is UpdateChecking),
++        );
+     final filledPrefixIcons = ListLeadingStyle.maybeOf(context)?.toneOf != null;
+     final badgeRowHeight = filledPrefixIcons
+         ? null
+@@ -189,35 +191,36 @@ class AboutView extends ConsumerWidget {
+             },
+           ),
+           const SizedBox(height: 8),
+-          generateSection(
+-            title: appLocalizations.update,
+-            items: [
+-              ConfigToggleItem(
+-                leading: buildLeading(AppGlyphs.autoCheckUpdate),
+-                minHeight: badgeRowHeight,
+-                title: (l) => l.autoCheckUpdate,
+-                selector: appSettingProvider.select(
+-                  (state) => state.autoCheckUpdate,
++          if (appUpdatesEnabled)
++            generateSection(
++              title: appLocalizations.update,
++              items: [
++                ConfigToggleItem(
++                  leading: buildLeading(AppGlyphs.autoCheckUpdate),
++                  minHeight: badgeRowHeight,
++                  title: (l) => l.autoCheckUpdate,
++                  selector: appSettingProvider.select(
++                    (state) => state.autoCheckUpdate,
++                  ),
++                  onChanged: (ref, value) => ref
++                      .read(appSettingProvider.notifier)
++                      .update((state) => state.copyWith(autoCheckUpdate: value)),
+                 ),
+-                onChanged: (ref, value) => ref
+-                    .read(appSettingProvider.notifier)
+-                    .update((state) => state.copyWith(autoCheckUpdate: value)),
+-              ),
+-              ConfigOptionsItem<UpdateChannel>(
+-                leading: buildLeading(AppGlyphs.updateChannel),
+-                minHeight: badgeRowHeight,
+-                title: (l) => l.updateChannel,
+-                options: UpdateChannel.values,
+-                textBuilder: (channel) => channel.label,
+-                selector: appSettingProvider.select(
+-                  (state) => state.updateChannel,
++                ConfigOptionsItem<UpdateChannel>(
++                  leading: buildLeading(AppGlyphs.updateChannel),
++                  minHeight: badgeRowHeight,
++                  title: (l) => l.updateChannel,
++                  options: UpdateChannel.values,
++                  textBuilder: (channel) => channel.label,
++                  selector: appSettingProvider.select(
++                    (state) => state.updateChannel,
++                  ),
++                  onChanged: (ref, value) => ref
++                      .read(appSettingProvider.notifier)
++                      .update((state) => state.copyWith(updateChannel: value)),
+                 ),
+-                onChanged: (ref, value) => ref
+-                    .read(appSettingProvider.notifier)
+-                    .update((state) => state.copyWith(updateChannel: value)),
+-              ),
+-            ],
+-          ),
++              ],
++            ),
+           _buildMoreSection(context, buildLeading),
+           generateSection(
+             title: appLocalizations.otherContributors,
+@@ -318,13 +321,15 @@ class _AboutHero extends StatelessWidget {
+                   .copyWith(color: colorScheme.onSurfaceVariant, height: 1.5),
+             ),
+           ),
+-          const SizedBox(height: 20),
+-          TonalButton(
+-            size: TonalButtonSize.bar,
+-            glyph: AppGlyphs.sync,
+-            label: appLocalizations.checkUpdate,
+-            onPressed: onCheckUpdate,
+-          ),
++          if (appUpdatesEnabled) ...[
++            const SizedBox(height: 20),
++            TonalButton(
++              size: TonalButtonSize.bar,
++              glyph: AppGlyphs.sync,
++              label: appLocalizations.checkUpdate,
++              onPressed: onCheckUpdate,
++            ),
++          ],
+         ],
+       ),
+     );
+diff --git a/lib/views/developer.dart b/lib/views/developer.dart
+index 572ccbc..2993c04 100644
+--- a/lib/views/developer.dart
++++ b/lib/views/developer.dart
+@@ -59,7 +59,7 @@ class DeveloperView extends ConsumerWidget {
+               unawaited(coreAction.crash());
+             },
+           ),
+-        if (selfUpdateAsset != null)
++        if (appUpdatesEnabled && selfUpdateAsset != null)
+           ListItem(
+             title: Text(appLocalizations.updateDownloadTest),
+             onTap: () => unawaited(
+diff --git a/ohos/AppScope/app.json5 b/ohos/AppScope/app.json5
+index 81a1380..e3a6550 100644
+--- a/ohos/AppScope/app.json5
++++ b/ohos/AppScope/app.json5
+@@ -1,9 +1,9 @@
+ {
+   "app": {
+-    "bundleName": "com.follow.clash",
++    "bundleName": "com.follow.clashzza",
+     "vendor": "example",
+     "versionCode": 2026122201,
+-    "versionName": "0.9.7",
++    "versionName": "0.9.7 Fo zza personally",
+     "icon": "$media:layered_image",
+     "label": "$string:app_name"
+   }
 diff --git a/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets b/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
 index e62786a..5f9dcb4 100644
 --- a/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
@@ -580,6 +864,145 @@ index 4fcaef4..faa6616 100644
      const callback = new ResultStub(running ? 'handleStart' : 'handleStop', finish)
      const request = running
        ? this.parent.handleStartService(globalState.state?.vpnOptions ?? new VpnOptions(), previous, callback)
+diff --git a/ohos/entry/src/main/ets/widget/pages/WidgetCard.ets b/ohos/entry/src/main/ets/widget/pages/WidgetCard.ets
+index b9e27bf..80599dc 100644
+--- a/ohos/entry/src/main/ets/widget/pages/WidgetCard.ets
++++ b/ohos/entry/src/main/ets/widget/pages/WidgetCard.ets
+@@ -19,7 +19,7 @@ struct WidgetCard {
+       this.title = 'FlClash'
+       postCardAction(this, {  
+         action: 'call',
+-        bundleName: 'com.follow.clash',
++        bundleName: 'com.follow.clashzza',
+         abilityName: 'TempAbility',
+         params: {
+           method: 'call'
+@@ -29,9 +29,9 @@ struct WidgetCard {
+     .onClick(() => {
+       postCardAction(this, {
+         action: 'router',
+-        bundleName: 'com.follow.clash',
++        bundleName: 'com.follow.clashzza',
+         abilityName: 'EntryAbility'
+       })
+     })
+   }
+-}
+\ No newline at end of file
++}
+diff --git a/test/common/release_version_test.dart b/test/common/release_version_test.dart
+index 68b4ce6..c5da0d5 100644
+--- a/test/common/release_version_test.dart
++++ b/test/common/release_version_test.dart
+@@ -146,6 +146,14 @@ void main() {
+   });
+ 
+   group('installedVersionLabel', () {
++    test('OHOS personal label preserves the tag for version comparison', () {
++      const version = '0.9.7 Fo zza personally';
++      const tag = 'v0.9.7-ohos';
++      expect(installedVersionLabel(version, builtTag: tag), 'v$version');
++      expect(installedVersionName(version, builtTag: tag), version);
++      expect(installedReleaseVersion(version, builtTag: tag).toString(), tag);
++    });
++
+     test('names a prerelease by the tag it was built from', () {
+       expect(
+         installedVersionLabel('1.2.0', builtTag: 'v1.2.0-pre.3+1'),
+diff --git a/test/widgets/personal_build_test.dart b/test/widgets/personal_build_test.dart
+new file mode 100644
+index 0000000..6113ca4
+--- /dev/null
++++ b/test/widgets/personal_build_test.dart
+@@ -0,0 +1,88 @@
++import 'package:fl_clash/common/common.dart';
++import 'package:fl_clash/enum/enum.dart';
++import 'package:fl_clash/models/models.dart';
++import 'package:fl_clash/providers/providers.dart';
++import 'package:fl_clash/state.dart';
++import 'package:fl_clash/views/about.dart';
++import 'package:flutter/widgets.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:package_info_plus/package_info_plus.dart';
++
++import '../helpers/added_rules_page.dart';
++import '../helpers/test_app.dart';
++
++void main() {
++  const personal = bool.fromEnvironment('FLCLASH_PERSONAL');
++  const version = '0.9.7 Fo zza personally';
++
++  test('personal build disables checks even after restoring old settings', () {
++    final old = Config.realFromJson(null).copyWith(
++      appSettingProps: const AppSettingProps(
++        autoCheckUpdate: true,
++        updateChannel: UpdateChannel.pre,
++      ),
++    );
++    final container = ProviderContainer(overrides: buildConfigOverrides(old));
++    addTearDown(container.dispose);
++    expect(appUpdatesEnabled, !personal);
++    expect(container.read(appSettingProvider).autoCheckUpdate, !personal);
++  });
++
++  testWidgets('personal About page shows the label without updater controls', (
++    tester,
++  ) async {
++    final container = containerFor(tester, size: const Size(1400, 2000));
++    globalState.packageInfo = PackageInfo(
++      appName: 'FlClash',
++      packageName: 'com.follow.clashzza',
++      version: version,
++      buildNumber: '2026122201',
++    );
++    await tester.pumpWidget(
++      UncontrolledProviderScope(
++        container: container,
++        child: const TestApp(child: AboutView()),
++      ),
++    );
++    await tester.pump();
++    final l = currentAppLocalizations;
++    final match = personal ? findsNothing : findsOneWidget;
++    expect(find.text('v$version'), findsOneWidget);
++    expect(find.text(l.checkUpdate), match);
++    expect(find.text(l.autoCheckUpdate), match);
++    expect(find.text(l.updateChannel), match);
++  });
++
++  if (personal) {
++    test('automatic, manual and developer update actions stay idle', () async {
++      final container = ProviderContainer();
++      addTearDown(container.dispose);
++      final action = container.read(updateActionProvider.notifier);
++      for (final user in [false, true]) {
++        expect(await action.checkUpdate(user: user), UpdateCheckOutcome.settled);
++      }
++      await action.testDownload();
++      await action.install();
++      expect(container.read(appUpdateStateProvider), isA<UpdateIdle>());
++    });
++
++    test('release channels and downloads stop before network access', () async {
++      final client = request;
++      for (final channel in UpdateChannel.values) {
++        expect(
++          await client.checkForUpdate(channel, installedVersion: version),
++          isNull,
++        );
++        await expectLater(
++          client.newestRelease(channel),
++          throwsA(isA<UnsupportedError>()),
++        );
++      }
++      await expectLater(
++        client.downloadVerifiedRelease(tag: 'v9.0.0', name: 'x', directory: '.'),
++        throwsA(isA<UnsupportedError>()),
++      );
++    });
++  }
++}
 diff --git a/lib/providers/actions/setup_ohos.dart b/lib/providers/actions/setup_ohos.dart
 new file mode 100644
 index 0000000..1c2a23a
