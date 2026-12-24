@@ -4,13 +4,14 @@ on:
   push:
     paths:
       - .github/workflows/flclash-ai-guard.yml
+      - patches/**
     branches:
       - main
 permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
@@ -21,10 +22,10 @@ env:
   CA_BUNDLE: cacert-2026-09-25.pem
   CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
 jobs:
-  build-ohos:
-    name: Build OHOS arm64 HAP
+  test:
+    name: 01 Concord group tests
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - name: Reserve disk space on the disposable GitHub runner
         if: runner.environment == 'github-hosted'
@@ -39,794 +40,98 @@ jobs:
           ref: 178e263dd23200ca2ebd667a0f850e8867f6650f
           submodules: recursive
           persist-credentials: false
-      - name: Apply FlClash stability changes
-        run: |-
-          set -euo pipefail
+      - name: Read build inputs at the triggering commit
+        uses: actions/checkout@v4
+        with:
+          path: build-input
+          persist-credentials: false
+      - name: Apply the two versioned patches
+        run: |
           test "$(git -C concord rev-parse HEAD)" = 75f4014f32e149732979cf167485820199263400
-          cat > "$RUNNER_TEMP/app.patch" <<'APP_DIFF'
-          diff --git a/lib/manager/core_manager.dart b/lib/manager/core_manager.dart
-          index a3dfc91..477edc4 100644
-          --- a/lib/manager/core_manager.dart
-          +++ b/lib/manager/core_manager.dart
-          @@ -13,6 +13,7 @@ import 'package:fl_clash/providers/core.dart';
-           import 'package:fl_clash/providers/database.dart';
-           import 'package:fl_clash/providers/mitm.dart';
-           import 'package:fl_clash/providers/state.dart';
-          +import 'package:fl_clash/state.dart';
-           import 'package:flutter/widgets.dart';
-           import 'package:flutter_riverpod/flutter_riverpod.dart';
-           import 'package:prism_ui/banner.dart';
-          @@ -35,6 +36,7 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
-             StreamSubscription<String>? _crashes;
-             ProviderSubscription<ConfigPatch>? _edits;
-             bool _away = false;
-          +  bool _recoverOnShow = false;
-             var _shownSince = 0;
-             bool _usageOn = false;
-             Timer? _usageTimer;
-          @@ -111,6 +113,17 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
-               });
-               ref.listenManual(appVisibleProvider, (_, visible) {
-                 _setAway(!visible);
-          +      if (visible && _recoverOnShow) {
-          +        _recoverOnShow = false;
-          +        if (ref.read(coreStatusProvider) == CoreStatus.disconnected &&
-          +            ref.read(appSettingProvider).autoRun &&
-          +            !ref.read(suspendProvider) &&
-          +            ref.read(setupActionProvider.notifier).wantsRunning) {
-          +          unawaited(
-          +            globalState.safeRun(ref.read(coreActionProvider.notifier).restartCore),
-          +          );
-          +        }
-          +      }
-                 if (visible && _usageOn) {
-                   _collectUsage();
-                 }
-          @@ -127,6 +140,7 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
-               );
-               ref.listenManual(coreStatusProvider, (prev, next) {
-                 if (next == CoreStatus.connected && prev != CoreStatus.connected) {
-          +        _recoverOnShow = false;
-                   _openFeeds();
-                   if (!ref.read(appSettingProvider).trafficStatistics) {
-                     unawaited(ref.read(usageActionProvider.notifier).stop());
-          @@ -519,7 +533,13 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
-               }
-               ref.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
-               ref.read(coreStopReasonProvider.notifier).value = message;
-          -    ref.read(setupActionProvider.notifier).onCoreLost();
-          +    final setup = ref.read(setupActionProvider.notifier);
-          +    setup.onCoreLost();
-          +    _recoverOnShow =
-          +        system.isOhos &&
-          +        !ref.read(isDeveloperBuildProvider) &&
-          +        ref.read(appSettingProvider).autoRun &&
-          +        setup.wantsRunning;
-               if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-                 dialogs.showBanner(message, level: BannerLevel.error);
-               }
-          diff --git a/lib/providers/actions/setup.dart b/lib/providers/actions/setup.dart
-          index c19e2b0..7ef30ca 100644
-          --- a/lib/providers/actions/setup.dart
-          +++ b/lib/providers/actions/setup.dart
-          @@ -138,15 +138,25 @@ class SetupAction extends _$SetupAction
-                         message: ServiceFailure.service.label,
-                       );
-                     }
-          +          final runTime = await service.ohosGetRunTime();
-          +          if (runTime <= 0) {
-          +            await setListening(false);
-          +            throw CoreMethodException(
-          +              code: 'service_refused',
-          +              message: ServiceFailure.service.label,
-          +            );
-          +          }
-          +          if (!wanted()) return;
-                     unawaited(app?.setBackgroundRunning(true));
-                     run.phase = DispatchPhase.sent;
-          -          final runTime = await service.ohosGetRunTime();
-          -          _confirm(
-          -            runTime > 0 ? DateTime.fromMillisecondsSinceEpoch(runTime) : clock.now(),
-          -            show: wanted(),
-          -          );
-          +          _confirm(DateTime.fromMillisecondsSinceEpoch(runTime));
-                   } else {
-          -          await service.ohosStop();
-          +          if (!await service.ohosStop()) {
-          +            throw CoreMethodException(
-          +              code: 'service_refused',
-          +              message: ServiceFailure.service.label,
-          +            );
-          +          }
-                     await setListening(false);
-                     unawaited(app?.setBackgroundRunning(false));
-                     if (!run.running) run.phase = DispatchPhase.stopped;
-          diff --git a/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets b/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
-          index e62786a..5f9dcb4 100644
-          --- a/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
-          +++ b/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
-          @@ -110,6 +110,9 @@ export default class VpnExtAbility extends VpnExtensionAbility {
-             private tunRunning: boolean = false
-             private networkManager: NetworkManager | undefined
-             private runTime: number = 0
-          +  private transitions: Promise<void> = Promise.resolve()
-          +  private closing: boolean = false
-          +  private retryTimer: number = -1
-             private sender: ChunkedSender = new ChunkedSender()
-             private concord: ConcordClient = new ConcordClient()
-             private frameSessions: Map<number, BridgedSession> = new Map<number, BridgedSession>()
-          @@ -123,19 +126,29 @@ export default class VpnExtAbility extends VpnExtensionAbility {
-               this.concord.ensureStarted()
-               this.vpnConnection = vpnExtension.createVpnConnection(this.context)
-               this.networkManager = new NetworkManager()
-          -    this.networkManager.subscribe(
-          +    this.watchNetwork(0)
-          +  }
-          +
-          +  private watchNetwork(attempt: number): void {
-          +    if (this.closing) return
-          +    this.networkManager?.subscribe(
-                 (servers: string[], changed: boolean): Promise<void> => this.concord.updateNetwork(servers, changed),
-               ).catch((err: Error) => {
-                 console.log(`NetworkManager subscribe failed <= ${err.message ?? err}`)
-          +      const waits: number[] = [1000, 3000, 10000]
-          +      if (!this.closing && attempt < waits.length) {
-          +        this.retryTimer = setTimeout(() => this.watchNetwork(attempt + 1), waits[attempt])
-          +      }
-               })
-             }
-           
-             onDestroy(): void {
-          +    this.closing = true
-          +    clearTimeout(this.retryTimer)
-          +    this.networkManager?.unsubscribe().catch(() => {})
-               this.closeAllFrameSessions()
-          -    this.teardownTun().finally(() => {
-          +    this.transitions = this.transitions.then(() => this.teardownTun()).finally(() => {
-                 this.concord.close()
-          -      this.networkManager?.unsubscribe().catch(() => {
-          -      })
-               })
-             }
-           
-          @@ -262,7 +275,9 @@ export default class VpnExtAbility extends VpnExtensionAbility {
-               const reply = rpc.MessageSequence.create()
-               options.setAsync(false)
-               send.writeLong(runTime)
-          -    remote.sendMessageRequest(0, send, reply, options).finally(() => {
-          +    remote.sendMessageRequest(0, send, reply, options).catch((err: Error) => {
-          +      console.error(`VPN callback failed: ${err.message}`)
-          +    }).finally(() => {
-                 send.reclaim()
-                 reply.reclaim()
-               })
-          @@ -346,50 +361,57 @@ export default class VpnExtAbility extends VpnExtensionAbility {
-             }
-           
-             handleStartService(vpnOptions: VpnOptions, runTime: number, remote: rpc.RemoteObject): void {
-          +    this.transitions = this.transitions.then(() => this.startService(vpnOptions, runTime)).catch((err: Error) => {
-          +      console.error(`VPN start failed: ${err.message}`)
-          +      this.runTime = 0
-          +    }).then(() => {
-          +      if (!this.closing) this.sendResult(remote, this.runTime)
-          +    }).catch((err: Error) => {
-          +      console.error(`VPN reply failed: ${err.message}`)
-          +    })
-          +  }
-          +
-          +  private async startService(vpnOptions: VpnOptions, runTime: number): Promise<void> {
-          +    if (this.closing) return
-          +    await this.teardownTun()
-          +    this.runTime = 0
-          +    if (this.closing) return
-               if (vpnOptions.enable) {
-                 const mtu = this.resolveMtu(vpnOptions.mtu)
-                 const vpnConfig = this.toVpnConfig(vpnOptions)
-           
-          -      this.teardownTun().then(async (): Promise<number> => {
-          -        await this.networkManager?.refresh()
-          -        const conn = this.vpnConnection
-          -        if (!conn) {
-          -          return Promise.reject(new Error('VpnConnection is unavailable'))
-          -        }
-          -        return conn.create(vpnConfig)
-          -      }).then((fd: number) => this.concord.startTun(
-          -        fd,
-          -        (socketFd: number): Promise<boolean> => this.protect(socketFd),
-          -        {
-          -          mtu,
-          -          address: this.toTunAddresses(vpnOptions),
-          -          // Containers may ignore VpnConfig DNS. Concord matches this wildcard on both families at port 53.
-          -          dns: [NET_ANY],
-          -          congestionController: vpnOptions.congestionController ?? '',
-          -        },
-          -      )).then(() => {
-          +      await this.networkManager?.refresh()
-          +      if (this.closing) return
-          +      const conn = this.vpnConnection
-          +      if (!conn) throw new Error('VpnConnection is unavailable')
-          +      try {
-          +        const fd = await conn.create(vpnConfig)
-          +        await this.concord.startTun(
-          +          fd,
-          +          (socketFd: number): Promise<boolean> => this.protect(socketFd),
-          +          {
-          +            mtu,
-          +            address: this.toTunAddresses(vpnOptions),
-          +            // Containers may ignore VpnConfig DNS. Concord matches this wildcard on both families at port 53.
-          +            dns: [NET_ANY],
-          +            congestionController: vpnOptions.congestionController ?? '',
-          +          },
-          +        )
-                   this.tunRunning = true
-          -        this.runTime = runTime !== 0 ? runTime : Date.now()
-          -      }).catch((err: Error) => {
-          -        console.log(`Call startTun failed <= ${err.message ?? err}`)
-          -        this.vpnConnection?.destroy().catch(() => {
-          -        })
-          -        this.tunRunning = false
-          -        this.runTime = 0
-          -      }).finally(() => {
-          -        this.sendResult(remote, this.runTime)
-          -      })
-          -    } else {
-          -      this.tunRunning = false
-          -      this.runTime = runTime !== 0 ? runTime : Date.now()
-          -      this.sendResult(remote, this.runTime)
-          +      } catch (err) {
-          +        await conn.destroy().catch(() => {})
-          +        throw err instanceof Error ? err : new Error(`${err}`)
-          +      }
-               }
-          +    this.runTime = runTime !== 0 ? runTime : Date.now()
-             }
-           
-             handleStopService(remote: rpc.RemoteObject): void {
-          -    this.teardownTun().finally(() => {
-          +    this.transitions = this.transitions.then(() => this.teardownTun()).then(() => {
-                 this.runTime = 0
-          -      this.sendResult(remote, this.runTime)
-          +      if (!this.closing) this.sendResult(remote, 0)
-          +    }).catch((err: Error) => {
-          +      console.error(`VPN stop failed: ${err.message}`)
-               })
-             }
-           
-          diff --git a/ohos/entry/src/main/ets/managers/NetworkManager.ets b/ohos/entry/src/main/ets/managers/NetworkManager.ets
-          index a25e7ed..772659f 100644
-          --- a/ohos/entry/src/main/ets/managers/NetworkManager.ets
-          +++ b/ohos/entry/src/main/ets/managers/NetworkManager.ets
-          @@ -1,7 +1,8 @@
-           import { connection } from '@kit.NetworkKit'
-           import { Network } from '../models/Network'
-           
-          -const DNS_UPDATE_DELAY_MS: number = 200
-          +const DNS_UPDATE_DELAY_MS: number = 500
-          +const RETRY_MS: number[] = [1000, 3000, 10000]
-           
-           export default class NetworkManager {
-             private netConnection: connection.NetConnection | null = null
-          @@ -9,8 +10,12 @@ export default class NetworkManager {
-             private preDnsList: string[] = []
-             private lastActiveNetId: number | null = null
-             private updateTimer: number = -1
-          +  private firstEventAt: number = 0
-             private onDnsUpdate: ((servers: string[], changed: boolean) => Promise<void>) | null = null
-          -  private pendingUpdate: Promise<void> | undefined
-          +  private pendingUpdate: Promise<void> = Promise.resolve()
-          +  private generation: number = 0
-          +  private retries: number = 0
-          +  private offline: boolean = false
-           
-             private asSocketAddressText(address: connection.NetAddress, port: number): string {
-               if (address.family === 2 || address.address.includes(':')) {
-          @@ -101,12 +106,16 @@ export default class NetworkManager {
-               }
-             }
-           
-          -  private scheduleUpdate(): void {
-          +  private scheduleUpdate(delay: number = DNS_UPDATE_DELAY_MS): void {
-               this.clearTimer()
-          +    const now = Date.now()
-          +    if (this.firstEventAt === 0 || now < this.firstEventAt) this.firstEventAt = now
-          +    const wait = delay === DNS_UPDATE_DELAY_MS ? Math.min(delay, Math.max(0, this.firstEventAt + 1500 - now)) : delay
-               this.updateTimer = setTimeout(() => {
-                 this.updateTimer = -1
-          +      this.firstEventAt = 0
-                 this.flushNetworkUpdate()
-          -    }, DNS_UPDATE_DELAY_MS)
-          +    }, wait)
-             }
-           
-             refresh(): Promise<void> {
-          @@ -114,7 +123,21 @@ export default class NetworkManager {
-               return this.flushNetworkUpdate()
-             }
-           
-          -  private async flushNetworkUpdate(): Promise<void> {
-          +  private flushNetworkUpdate(): Promise<void> {
-          +    const generation = this.generation
-          +    this.pendingUpdate = this.pendingUpdate.then(async (): Promise<void> => {
-          +      if (generation === this.generation) await this.deliver(generation)
-          +    }).catch((err: Error) => {
-          +      if (generation !== this.generation) return
-          +      console.error(`Concord network.update failed: ${err.message ?? err}`)
-          +      if (this.retries < RETRY_MS.length && this.updateTimer === -1) {
-          +        this.scheduleUpdate(RETRY_MS[this.retries++])
-          +      }
-          +    })
-          +    return this.pendingUpdate
-          +  }
-          +
-          +  private async deliver(generation: number): Promise<void> {
-               const callback = this.onDnsUpdate
-               if (!callback) {
-                 return
-          @@ -158,8 +181,7 @@ export default class NetworkManager {
-               }
-           
-               const previousId = this.lastActiveNetId
-          -    const previousDns = this.preDnsList
-          -    const changed = previousId !== null && previousId !== bestNetId
-          +    const changed = bestNetId !== null && (this.offline || (previousId !== null && previousId !== bestNetId))
-           
-               const rawDnses: connection.NetAddress[] = bestNetwork !== null ? bestNetwork.dnses : []
-               const dnsList: string[] = Array.from(
-          @@ -169,21 +191,17 @@ export default class NetworkManager {
-                     .map((address: connection.NetAddress) => this.asSocketAddressText(address, 53))
-                 )
-               )
-          -    if (!changed && dnsList.length === this.preDnsList.length &&
-          +    if (previousId === bestNetId && dnsList.length === this.preDnsList.length &&
-                 dnsList.every((dns: string, i: number) => dns === this.preDnsList[i])) {
-          -      await this.pendingUpdate
-          +      this.retries = 0
-                 return
-               }
-          +    await callback(dnsList, changed)
-          +    if (generation !== this.generation) return
-          +    this.retries = 0
-          +    this.offline = bestNetId === null && (previousId !== null || this.offline)
-               this.lastActiveNetId = bestNetId
-               this.preDnsList = dnsList
-          -    this.pendingUpdate = callback(dnsList, changed).catch((err: Error) => {
-          -      if (this.preDnsList === dnsList) {
-          -        this.preDnsList = previousDns
-          -        this.lastActiveNetId = previousId
-          -      }
-          -      console.error(`Concord network.update failed: ${err.message ?? err}`)
-          -    })
-          -    await this.pendingUpdate
-             }
-           
-             subscribe(callback: (servers: string[], changed: boolean) => Promise<void>): Promise<void> {
-          @@ -192,22 +210,25 @@ export default class NetworkManager {
-                 return this.refresh()
-               }
-               return new Promise<void>((resolve, reject) => {
-          +      this.generation++
-          +      this.offline = false
-          +      this.retries = 0
-                 this.onDnsUpdate = callback
-                 this.networkMap.clear()
-                 this.preDnsList = []
-                 this.lastActiveNetId = null
-           
-                 const netConnection = connection.createNetConnection()
-          -      this.netConnection = netConnection
-          -
-                 netConnection.on('netAvailable', (netHandle: connection.NetHandle) => {
-          +        if (this.netConnection !== netConnection) return
-                   if (netHandle?.netId) {
-                     this.seedNetwork(netHandle)
-          -          this.flushNetworkUpdate()
-          +          this.scheduleUpdate()
-                   }
-                 })
-           
-                 netConnection.on('netCapabilitiesChange', (netCapabilityInfo: connection.NetCapabilityInfo) => {
-          +        if (this.netConnection !== netConnection) return
-                   const netHandle = netCapabilityInfo?.netHandle
-                   const netId = netHandle?.netId
-                   const bearerTypes = netCapabilityInfo?.netCap?.bearerTypes
-          @@ -226,6 +247,7 @@ export default class NetworkManager {
-                 })
-           
-                 netConnection.on('netConnectionPropertiesChange', (netConnectionPropertyInfo: connection.NetConnectionPropertyInfo) => {
-          +        if (this.netConnection !== netConnection) return
-                   const netHandle = netConnectionPropertyInfo?.netHandle
-                   const netId = netHandle?.netId
-                   const dnses = netConnectionPropertyInfo?.connectionProperties?.dnses
-          @@ -244,16 +266,23 @@ export default class NetworkManager {
-                 })
-           
-                 netConnection.on('netLost', (netHandle: connection.NetHandle) => {
-          +        if (this.netConnection !== netConnection) return
-                   if (netHandle?.netId) {
-                     this.networkMap.delete(netHandle.netId)
-                     this.scheduleUpdate()
-                   }
-                 })
-           
-          +      this.netConnection = netConnection
-                 this.seedExistingNetworks()
-                 this.flushNetworkUpdate()
-           
-          -      netConnection.register((err: Error) => {
-          +      const registered = (err: Error): void => {
-          +        if (this.netConnection !== netConnection) {
-          +          if (!err) netConnection.unregister(() => {})
-          +          resolve()
-          +          return
-          +        }
-                   if (err) {
-                     this.netConnection = null
-                     reject(err)
-          @@ -261,14 +290,21 @@ export default class NetworkManager {
-                     this.flushNetworkUpdate()
-                     resolve()
-                   }
-          -      })
-          +      }
-          +      try {
-          +        netConnection.register(registered)
-          +      } catch (err) {
-          +        this.netConnection = null
-          +        reject(err)
-          +      }
-               })
-             }
-           
-             unsubscribe(): Promise<void> {
-               this.clearTimer()
-               this.onDnsUpdate = null
-          -    this.pendingUpdate = undefined
-          +    this.firstEventAt = 0
-          +    this.generation++
-               this.networkMap.clear()
-               this.preDnsList = []
-               this.lastActiveNetId = null
-          diff --git a/ohos/entry/src/main/ets/managers/NotificationManager.ets b/ohos/entry/src/main/ets/managers/NotificationManager.ets
-          index a61e06c..2213c75 100644
-          --- a/ohos/entry/src/main/ets/managers/NotificationManager.ets
-          +++ b/ohos/entry/src/main/ets/managers/NotificationManager.ets
-          @@ -8,6 +8,12 @@ export default class NotificationManager {
-             private context: common.UIAbilityContext
-             private subscriber: commonEventManager.CommonEventSubscriber
-             private unlock: (() => void) | undefined
-          +  private disposed: boolean = false
-          +  private requested: boolean = false
-          +  private active: boolean = false
-          +  private listening: boolean = false
-          +  private pending: Promise<void> = Promise.resolve()
-          +
-             private get lock(): Lock {
-               if (!AppStorage.has('notification_lock')) AppStorage.setOrCreate('notification_lock', new Lock())
-               return AppStorage.get('notification_lock') as Lock
-          @@ -22,33 +28,59 @@ export default class NotificationManager {
-           
-             subscribe(): Promise<void> {
-               return this.lock.acquire(this.context.abilityInfo.name).then((unlock: () => void) => {
-          +      if (this.disposed) {
-          +        unlock()
-          +        return Promise.resolve()
-          +      }
-                 this.unlock = unlock
-          -      if (globalState.runState === RunState.start) this.startContinuousTask()
-                 return commonEventManager.subscribeToEvent(this.subscriber, (commonEventData: commonEventManager.CommonEventData) => {
-                   if (commonEventData.event === 'SERVICE_START') {
-          -          this.startContinuousTask()
-          +          if (globalState.runState === RunState.start) this.setRunning(true)
-                   } else if (commonEventData.event === 'SERVICE_STOP') {
-          -          this.stopContinuousTask()
-          +          this.setRunning(false)
-                   }
-          +      }).then(() => {
-          +        if (!this.disposed && globalState.runState === RunState.start) this.setRunning(true)
-                 }).catch((err: Error) => {
-                   if (this.unlock) {
-                     this.unlock()
-                     this.unlock = undefined
-                   }
-          -        throw err
-          +        console.error(`Background subscription failed: ${err.message}`)
-                 })
-          -    })    
-          +    })
-             }
-           
-             unsubscribe(): Promise<void> {
-          +    this.disposed = true
-               commonEventManager.unsubscribe(this.subscriber)
-          -    if (this.unlock) {
-          -      this.unlock()
-          -      this.unlock = undefined
-          -    } else {
-          +    if (!this.unlock) {
-                 this.lock.revoke(this.context.abilityInfo.name)
-          +      return Promise.resolve()
-               }
-          -    return Promise.resolve()
-          +    this.setRunning(false)
-          +    return this.pending.finally(() => {
-          +      this.unlock?.()
-          +      this.unlock = undefined
-          +    })
-          +  }
-          +
-          +  private setRunning(value: boolean): void {
-          +    this.requested = value && !this.disposed
-          +    this.pending = this.pending.then(async (): Promise<void> => {
-          +      if (!this.requested) {
-          +        this.removeListener()
-          +        if (this.active) {
-          +          await backgroundTaskManager.stopBackgroundRunning(this.context)
-          +          this.active = false
-          +        }
-          +      } else if (!this.active && this.unlock) {
-          +        await this.startContinuousTask()
-          +      }
-          +    }).catch((err: Error) => {
-          +      if (!this.active) this.removeListener()
-          +      console.error(`Background task failed: ${err.message ?? err}`)
-          +    })
-             }
-           
-             private startContinuousTask(): Promise<void> {
-          @@ -62,15 +94,24 @@ export default class NotificationManager {
-                 actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
-               }
-               return wantAgent.getWantAgent(wantAgentInfo).then((wantAgentObj: WantAgent) => {
-          -      backgroundTaskManager.on('continuousTaskCancel', (cancelInfo: backgroundTaskManager.ContinuousTaskCancelInfo) => {
-          -        if (this.unlock) setTimeout(() => this.startContinuousTask(), 1000)
-          +      if (!this.requested || !this.unlock) return Promise.resolve()
-          +      if (!this.listening) {
-          +        backgroundTaskManager.on('continuousTaskCancel', (cancelInfo: backgroundTaskManager.ContinuousTaskCancelInfo) => {
-          +          this.requested = false
-          +          this.active = false
-          +          console.warn('Continuous task cancelled by system or user')
-          +        })
-          +        this.listening = true
-          +      }
-          +      return backgroundTaskManager.startBackgroundRunning(this.context, backgroundTaskManager.BackgroundMode.TASK_KEEPING, wantAgentObj).then(() => {
-          +        this.active = true
-                 })
-          -      return backgroundTaskManager.startBackgroundRunning(this.context, backgroundTaskManager.BackgroundMode.TASK_KEEPING, wantAgentObj)
-               })
-             }
-           
-          -  private stopContinuousTask(): Promise<void> {
-          +  private removeListener(): void {
-          +    if (!this.listening) return
-               backgroundTaskManager.off('continuousTaskCancel')
-          -    return backgroundTaskManager.stopBackgroundRunning(this.context)
-          +    this.listening = false
-             }
-           }
-          \ No newline at end of file
-          diff --git a/ohos/entry/src/main/ets/plugins/ServicePlugin.ets b/ohos/entry/src/main/ets/plugins/ServicePlugin.ets
-          index 4fcaef4..faa6616 100644
-          --- a/ohos/entry/src/main/ets/plugins/ServicePlugin.ets
-          +++ b/ohos/entry/src/main/ets/plugins/ServicePlugin.ets
-          @@ -203,7 +203,7 @@ export default class ServicePlugin implements FlutterPlugin, MethodCallHandler {
-               timer = setTimeout(() => {
-                 finish(previous)
-                 this.channel?.invokeMethod('disconnected', 'VpnExtAbility timed out')
-          -    }, 15000)
-          +    }, 45000)
-               const callback = new ResultStub(running ? 'handleStart' : 'handleStop', finish)
-               const request = running
-                 ? this.parent.handleStartService(globalState.state?.vpnOptions ?? new VpnOptions(), previous, callback)
-          APP_DIFF
-          cat > .github/patches/ai-guard.patch <<'CORE_DIFF'
-          diff --git a/crates/group/src/group.rs b/crates/group/src/group.rs
-          index 4b9efbc..6acaa17 100644
-          --- a/crates/group/src/group.rs
-          +++ b/crates/group/src/group.rs
-          @@ -126,6 +126,59 @@ struct FailState {
-               checking: bool,
-           }
-           
-          +pub(crate) const GUARDED_PAIR: &str = "AI-Guard";
-          +
-          +#[derive(Default)]
-          +struct PairGuard {
-          +    epoch: u64,
-          +    last: Option<Instant>,
-          +    backup_since: Option<Instant>,
-          +    failures: u8,
-          +    recovered: u8,
-          +}
-          +
-          +impl PairGuard {
-          +    fn observe(&mut self, epoch: u64, primary: bool, backup: bool) -> bool {
-          +        let now = Instant::now();
-          +        if self.epoch != epoch
-          +            || self.last.is_some_and(|at| now.duration_since(at) > Duration::from_secs(30))
-          +        {
-          +            self.epoch = epoch;
-          +            self.last = None;
-          +            self.failures = 0;
-          +            self.recovered = 0;
-          +        }
-          +        let on_backup = self.backup_since.is_some();
-          +        let current_ok = if on_backup { backup } else { primary };
-          +        let alternative_ok = if on_backup { primary } else { backup };
-          +        if current_ok {
-          +            self.failures = 0;
-          +        }
-          +        if !primary {
-          +            self.recovered = 0;
-          +        }
-          +        if self.last.is_some_and(|at| now.duration_since(at) < Duration::from_secs(5)) {
-          +            return false;
-          +        }
-          +        self.last = Some(now);
-          +        if !current_ok {
-          +            self.failures = self.failures.saturating_add(1);
-          +        }
-          +        if primary {
-          +            self.recovered = self.recovered.saturating_add(1);
-          +        }
-          +        let stable = self.recovered >= 6
-          +            && self.backup_since.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(120));
-          +        if stable || (self.failures >= 3 && alternative_ok) {
-          +            self.backup_since = (!on_backup).then_some(now);
-          +            self.failures = 0;
-          +            self.recovered = 0;
-          +            return true;
-          +        }
-          +        false
-          +    }
-          +}
-          +
-           pub struct Group {
-               parts: GroupParts,
-               members: ArcSwap<Members>,
-          @@ -137,6 +190,7 @@ pub struct Group {
-               fast: Mutex<FastState>,
-               fail: Mutex<FailState>,
-               smart: Option<Owner>,
-          +    pair: Option<Mutex<PairGuard>>,
-               only_direct: bool,
-           }
-           
-          @@ -155,6 +209,7 @@ impl Group {
-                       members: ArcSwap::from_pointee(Members::empty(parts.uses.len())),
-                       next_members_id: AtomicU64::new(1),
-                       health_watch: HealthWatch::new(),
-          +            pair: None,
-                       parts,
-                       rebuild: Mutex::default(),
-                       health: NodeHealth::default(),
-          @@ -166,6 +221,14 @@ impl Group {
-                   let members = Arc::new(group.compute());
-                   group.only_direct =
-                       group.parts.uses.is_empty() && members.only_direct(&group.parts.empty_fallback);
-          +        if group.name().as_ref() == GUARDED_PAIR
-          +            && matches!(group.policy(), Policy::Fallback)
-          +            && group.parts.uses.is_empty()
-          +            && group.parts.interval > Duration::ZERO
-          +            && matches!(members.nodes(), [Node::Leaf(_), Node::Leaf(_)])
-          +        {
-          +            group.pair = Some(Mutex::default());
-          +        }
-                   group.members.store(members);
-                   if group.parts.uses.is_empty() {
-                       // `is_current` follows provider versions alone; another reason to recompute needs `own`.
-          @@ -271,6 +334,31 @@ impl Group {
-                   self.parts.test_timeout
-               }
-           
-          +    pub(crate) fn observe_pair(
-          +        &self,
-          +        check: &Check,
-          +        url: &TestUrl,
-          +        results: &[(&Node, bool)],
-          +        epoch: u64,
-          +    ) {
-          +        let Some(pair) = &self.pair else { return };
-          +        if url != self.url()
-          +            || !self.own_check().is_some_and(|own| std::ptr::eq(own.as_ref(), check))
-          +        {
-          +            return;
-          +        }
-          +        let members = self.members();
-          +        let [first, second] = members.nodes() else { return };
-          +        let answer = |node: &Node| results.iter().find(|(n, _)| n.same(node)).map(|(_, ok)| *ok);
-          +        let (Some(primary), Some(backup)) = (answer(first), answer(second)) else { return };
-          +        let moved = self.parts.shared.network.publish_on(epoch, || {
-          +            lock(pair).observe(epoch, primary, backup)
-          +        });
-          +        if moved == Some(true) {
-          +            self.parts.shared.route.moved();
-          +        }
-          +    }
-          +
-               pub(crate) fn own_check(&self) -> Option<&Arc<Check>> {
-                   self.parts.own_check.as_ref()
-               }
-          @@ -589,6 +677,14 @@ impl Group {
-                                   self.parts.shared.route.moved();
-                               }
-                           }
-          +                if let (Some(pair), [primary, backup]) = (&self.pair, nodes) {
-          +                    let chosen = if lock(pair).backup_since.is_some() {
-          +                        backup
-          +                    } else {
-          +                        primary
-          +                    };
-          +                    return Pick::Node(chosen.clone());
-          +                }
-                           let node = nodes
-                               .iter()
-                               .find(|node| node.health().alive_for(url))
-          diff --git a/crates/group/src/tests/groups.rs b/crates/group/src/tests/groups.rs
-          index e8b61a9..be671ba 100644
-          --- a/crates/group/src/tests/groups.rs
-          +++ b/crates/group/src/tests/groups.rs
-          @@ -134,6 +134,43 @@ async fn a_fallback_takes_the_first_alive_member() {
-               assert_eq!(rig.leaf("f"), "c");
-           }
-           
-          +#[tokio::test(start_paused = true)]
-          +async fn guarded_pair_uses_complete_rounds_and_holds_the_backup() {
-          +    let rig = Rig::new(&config(&format!(
-          +        "  - {{name: AI-Guard, type: fallback, proxies: [a, b], url: '{TEST_URL}', interval: 10, lazy: false}}\n"
-          +    )));
-          +    let group = rig.out.group("AI-Guard").unwrap();
-          +    let check = group.own_check().unwrap();
-          +    let round = async |a: bool, b: bool| {
-          +        rig.book.get("a").fail.store(!a, Ordering::SeqCst);
-          +        rig.book.get("b").fail.store(!b, Ordering::SeqCst);
-          +        tokio::time::advance(std::time::Duration::from_secs(10)).await;
-          +        check.check(&rig.out).await;
-          +        rig.leaf("AI-Guard")
-          +    };
-          +    assert_eq!(round(false, true).await, "a");
-          +    assert_eq!(round(false, true).await, "a");
-          +    assert_eq!(round(true, true).await, "a");
-          +    for _ in 0..3 {
-          +        assert_eq!(round(false, false).await, "a");
-          +    }
-          +    assert_eq!(round(false, true).await, "b");
-          +    for _ in 0..11 {
-          +        assert_eq!(round(true, true).await, "b");
-          +    }
-          +    assert_eq!(round(true, true).await, "a");
-          +    for _ in 0..2 {
-          +        assert_eq!(round(false, true).await, "a");
-          +    }
-          +    rig.out.network_changed();
-          +    assert_eq!(round(false, true).await, "a");
-          +    assert_eq!(round(false, true).await, "a");
-          +    assert_eq!(round(false, true).await, "b");
-          +    assert_eq!(round(true, false).await, "b");
-          +    assert_eq!(round(true, false).await, "b");
-          +    assert_eq!(round(true, false).await, "a");
-          +}
-          +
-           #[tokio::test]
-           async fn a_pinned_fallback_member_is_dropped_once_it_dies() {
-               let rig = Rig::new(&config(&format!(
-          diff --git a/crates/group/src/urltest.rs b/crates/group/src/urltest.rs
-          index 946b9b9..53e8f6b 100644
-          --- a/crates/group/src/urltest.rs
-          +++ b/crates/group/src/urltest.rs
-          @@ -293,6 +293,9 @@ impl Outbounds {
-                           })
-                           .await;
-                       let results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
-          +            if let Some(group) = self.group(crate::group::GUARDED_PAIR) {
-          +                group.observe_pair(check, url, &results, epoch);
-          +            }
-                       self.feed_smart(url, &results, epoch);
-                   }
-                   self.shared.request_refresh();
-          CORE_DIFF
-          git apply --check "$RUNNER_TEMP/app.patch"
-          git apply "$RUNNER_TEMP/app.patch"
-          git diff --stat
+          git apply --check build-input/patches/app.patch
+          git apply build-input/patches/app.patch
+          cp build-input/patches/ai-guard.patch .github/patches/
+      - name: Patch submodules for OpenHarmony
+        run: |
+          git -C concord apply ../.github/patches/concord_ohos.patch
+          git -C concord apply --check ../.github/patches/ai-guard.patch
+          git -C concord apply ../.github/patches/ai-guard.patch
+          git -C concord status -s
+          git -C plugins/prism_ui apply ../../.github/patches/prism_ui_ohos.patch
+          git -C plugins/prism_ui status -s
+      - name: Fetch CA certificates
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          mkdir -p "$(dirname "$bundle")"
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libgtk-3-dev libsecret-1-dev pkg-config clang llvm-dev libclang-dev patch cmake ninja-build
+      - name: Setup Rust toolchains
+        run: |
+          rustup show
+          rustup toolchain install 1.99.0 --profile minimal || true
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup target add aarch64-unknown-linux-ohos --toolchain 1.99.0 || true
+          rustup target add aarch64-unknown-linux-ohos --toolchain 1.100.0
+          rustup target add aarch64-unknown-linux-ohos || true
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ohos-arm64-test-v4
+          save-on-failure: true
+          workspaces: |
+            concord
+            plugins/native/rust
+          cache-directories: .dart_tool/hooks_runner
+      - name: Test guarded fallback and ordinary groups
+        working-directory: concord
+        id: groups
+        run: |
+          set -o pipefail
+          cargo test --locked -p concord-group 2>&1 | tee "$RUNNER_TEMP/group-test.log" || {
+            reason=$(grep -E 'error\[|^error:|panicked at|^test .*FAILED|^  (left|right):' "$RUNNER_TEMP/group-test.log" | head -5 | tr -cs 'a-zA-Z0-9. _-' '-' | cut -c1-180)
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            exit 1
+          }
+      - name: Save group test diagnostic
+        if: failure() && steps.groups.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: group-test-${{ steps.groups.outputs.reason }}
+          path: ${{ runner.temp }}/group-test.log
+          retention-days: 2
+  core:
+    name: 02 Build ARM64 libraries
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Reserve disk space on the disposable GitHub runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          repository: Kepler16f/FlClash-ohos
+          ref: 178e263dd23200ca2ebd667a0f850e8867f6650f
+          submodules: recursive
+          persist-credentials: false
+      - name: Read build inputs at the triggering commit
+        uses: actions/checkout@v4
+        with:
+          path: build-input
+          persist-credentials: false
+      - name: Apply the two versioned patches
+        run: |
+          test "$(git -C concord rev-parse HEAD)" = 75f4014f32e149732979cf167485820199263400
+          git apply --check build-input/patches/app.patch
+          git apply build-input/patches/app.patch
+          cp build-input/patches/ai-guard.patch .github/patches/
       - name: Patch submodules for OpenHarmony
         run: |
           git -C concord apply ../.github/patches/concord_ohos.patch
@@ -861,34 +166,12 @@ jobs:
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: ohos-arm64-small-v3
+          key: ohos-arm64-arm-v4
           save-on-failure: true
           workspaces: |
             concord
             plugins/native/rust
           cache-directories: .dart_tool/hooks_runner
-      - name: Test guarded fallback and ordinary groups
-        working-directory: concord
-        id: groups
-        run: |
-          set -o pipefail
-          cargo test --locked -p concord-group 2>&1 | tee "$RUNNER_TEMP/group-test.log" || {
-            reason=$(grep -E 'error\[|^error:|panicked at|^test .*FAILED|^  (left|right):' "$RUNNER_TEMP/group-test.log" | head -5 | tr -cs 'a-zA-Z0-9. _-' '-' | cut -c1-180)
-            echo "reason=$reason" >> "$GITHUB_OUTPUT"
-            exit 1
-          }
-      - name: Save group test diagnostic
-        if: failure() && steps.groups.outcome == 'failure'
-        uses: actions/upload-artifact@v7
-        with:
-          name: group-test-${{ steps.groups.outputs.reason }}
-          path: ${{ runner.temp }}/group-test.log
-          retention-days: 2
-      - name: Release test build files before cross compilation
-        working-directory: concord
-        run: |
-          cargo clean --profile test
-          df -h /
       - name: Cache OpenHarmony Go toolchain
         id: cache-ohos-go
         uses: actions/cache@v4
@@ -952,6 +235,109 @@ jobs:
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/concord.jsonl"
           python3 ../.github/ohos_tsnet.py stage "$RUNNER_TEMP/concord.jsonl" ../ohos/core/libs/arm64-v8a
         timeout-minutes: 30
+      - name: Preserve the verified native libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-arm64
+          path: ohos/core/libs/arm64-v8a/*.so
+          if-no-files-found: error
+          retention-days: 5
+  hap:
+    name: 03 Validate Flutter and package unsigned HAP
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs: [test, core]
+    steps:
+      - name: Reserve disk space on the disposable GitHub runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          repository: Kepler16f/FlClash-ohos
+          ref: 178e263dd23200ca2ebd667a0f850e8867f6650f
+          submodules: recursive
+          persist-credentials: false
+      - name: Read build inputs at the triggering commit
+        uses: actions/checkout@v4
+        with:
+          path: build-input
+          persist-credentials: false
+      - name: Apply the two versioned patches
+        run: |
+          test "$(git -C concord rev-parse HEAD)" = 75f4014f32e149732979cf167485820199263400
+          git apply --check build-input/patches/app.patch
+          git apply build-input/patches/app.patch
+          cp build-input/patches/ai-guard.patch .github/patches/
+      - name: Patch submodules for OpenHarmony
+        run: |
+          git -C concord apply ../.github/patches/concord_ohos.patch
+          git -C concord apply --check ../.github/patches/ai-guard.patch
+          git -C concord apply ../.github/patches/ai-guard.patch
+          git -C concord status -s
+          git -C plugins/prism_ui apply ../../.github/patches/prism_ui_ohos.patch
+          git -C plugins/prism_ui status -s
+      - name: Fetch CA certificates
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          mkdir -p "$(dirname "$bundle")"
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libgtk-3-dev libsecret-1-dev pkg-config clang llvm-dev libclang-dev patch cmake ninja-build
+      - name: Setup OpenHarmony SDK
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: ${{ env.SDK_VERSION }}
+          cache: true
+      - name: Setup Rust toolchains
+        run: |
+          rustup show
+          rustup toolchain install 1.99.0 --profile minimal || true
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup target add aarch64-unknown-linux-ohos --toolchain 1.99.0 || true
+          rustup target add aarch64-unknown-linux-ohos --toolchain 1.100.0
+          rustup target add aarch64-unknown-linux-ohos || true
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ohos-arm64-flutter-v4
+          save-on-failure: true
+          workspaces: |
+            concord
+            plugins/native/rust
+          cache-directories: .dart_tool/hooks_runner
+      - name: Cache OpenHarmony Go toolchain
+        id: cache-ohos-go
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ohos-go
+          key: ohos-go-v0.1.0
+      - name: Setup OpenHarmony Go toolchain
+        run: |
+          if [ ! -x "$RUNNER_TEMP/ohos-go/go/bin/go" ]; then
+            python3 -c 'import sys; assert sys.version_info >= (3, 12), "Python 3.12+ is required"'
+            git clone -b v0.1.0 --depth 1 https://github.com/DreamistW/go-ohos-port.git "$RUNNER_TEMP/go-ohos-port"
+            python3 "$RUNNER_TEMP/go-ohos-port/scripts/prepare-toolchain.py" "$RUNNER_TEMP/ohos-go"
+          fi
+          echo "GOROOT=$RUNNER_TEMP/ohos-go/go" >> "$GITHUB_ENV"
+          echo "GO=$RUNNER_TEMP/ohos-go/go/bin/go" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/ohos-go/go/bin" >> "$GITHUB_PATH"
+      - name: Verify OpenHarmony Go toolchain
+        run: |
+          go version
+          go env GOVERSION GOOS GOARCH GOROOT
+          go tool dist list | grep '^openharmony/arm64$'
+      - name: Restore native libraries from this run
+        uses: actions/download-artifact@v4
+        with:
+          name: native-arm64
+          path: ohos/core/libs/arm64-v8a
       - name: Cache Flutter-ohos SDK
         uses: actions/cache@v4
         with:
@@ -1057,10 +443,11 @@ jobs:
           ls -lh dist/
         timeout-minutes: 50
       - name: Upload HAP artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.HAP_NAME }}
-          path: dist/${{ env.HAP_NAME }}
-          archive: false
+          name: FlClash-AI-Guard-unsigned
+          path: |
+            dist/*.hap
+            dist/SHA256SUMS
           retention-days: 30
           if-no-files-found: error
