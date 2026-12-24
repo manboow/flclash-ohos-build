@@ -16,26 +16,27 @@ index 76797e5..661ad53 100644
        autoLaunch?.updateStatus(_container.read(appSettingProvider).autoLaunch),
      );
 diff --git a/lib/common/app_update.dart b/lib/common/app_update.dart
-index bb9f3a7..cc2b670 100644
+index bb9f3a7..da4172c 100644
 --- a/lib/common/app_update.dart
 +++ b/lib/common/app_update.dart
-@@ -101,6 +101,9 @@ App? Function() resolveApkInstaller = () => app;
+@@ -101,6 +101,10 @@ App? Function() resolveApkInstaller = () => app;
  
  App? get apkInstaller => resolveApkInstaller();
  
 +const _personalBuild = bool.fromEnvironment('FLCLASH_PERSONAL');
-+bool get appUpdatesEnabled => !_personalBuild && !system.isOhos;
++bool get isPersonalBuild => _personalBuild || system.isOhos;
++bool get appUpdatesEnabled => !isPersonalBuild;
 +
  const _builtReleaseTag = String.fromEnvironment('RELEASE_TAG');
  
  /// A prerelease build carries only `X.Y.Z` as its version name, so the tag
-@@ -118,7 +121,10 @@ ReleaseVersion installedReleaseVersion(
+@@ -118,7 +122,10 @@ ReleaseVersion installedReleaseVersion(
  String installedVersionLabel(
    String packageVersion, {
    String builtTag = _builtReleaseTag,
 -}) => ReleaseVersion.tryParse(builtTag)?.toString() ?? 'v$packageVersion';
 +}) {
-+  if (packageVersion.endsWith(' Fo zza personally')) return 'v$packageVersion';
++  if (isPersonalBuild) return 'v$packageVersion Fo zza personally';
 +  return ReleaseVersion.tryParse(builtTag)?.toString() ?? 'v$packageVersion';
 +}
  
@@ -373,21 +374,17 @@ index 572ccbc..2993c04 100644
              title: Text(appLocalizations.updateDownloadTest),
              onTap: () => unawaited(
 diff --git a/ohos/AppScope/app.json5 b/ohos/AppScope/app.json5
-index 81a1380..e3a6550 100644
+index 81a1380..cfe22ba 100644
 --- a/ohos/AppScope/app.json5
 +++ b/ohos/AppScope/app.json5
-@@ -1,9 +1,9 @@
+@@ -1,6 +1,6 @@
  {
    "app": {
 -    "bundleName": "com.follow.clash",
 +    "bundleName": "com.follow.clashzza",
      "vendor": "example",
      "versionCode": 2026122201,
--    "versionName": "0.9.7",
-+    "versionName": "0.9.7 Fo zza personally",
-     "icon": "$media:layered_image",
-     "label": "$string:app_name"
-   }
+     "versionName": "0.9.7",
 diff --git a/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets b/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
 index e62786a..5f9dcb4 100644
 --- a/ohos/entry/src/main/ets/extensionAbility/VpnExtAbility.ets
@@ -890,31 +887,12 @@ index b9e27bf..80599dc 100644
 -}
 \ No newline at end of file
 +}
-diff --git a/test/common/release_version_test.dart b/test/common/release_version_test.dart
-index 68b4ce6..c5da0d5 100644
---- a/test/common/release_version_test.dart
-+++ b/test/common/release_version_test.dart
-@@ -146,6 +146,14 @@ void main() {
-   });
- 
-   group('installedVersionLabel', () {
-+    test('OHOS personal label preserves the tag for version comparison', () {
-+      const version = '0.9.7 Fo zza personally';
-+      const tag = 'v0.9.7-ohos';
-+      expect(installedVersionLabel(version, builtTag: tag), 'v$version');
-+      expect(installedVersionName(version, builtTag: tag), version);
-+      expect(installedReleaseVersion(version, builtTag: tag).toString(), tag);
-+    });
-+
-     test('names a prerelease by the tag it was built from', () {
-       expect(
-         installedVersionLabel('1.2.0', builtTag: 'v1.2.0-pre.3+1'),
 diff --git a/test/widgets/personal_build_test.dart b/test/widgets/personal_build_test.dart
 new file mode 100644
-index 0000000..6113ca4
+index 0000000..865ee86
 --- /dev/null
 +++ b/test/widgets/personal_build_test.dart
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,98 @@
 +import 'package:fl_clash/common/common.dart';
 +import 'package:fl_clash/enum/enum.dart';
 +import 'package:fl_clash/models/models.dart';
@@ -931,7 +909,7 @@ index 0000000..6113ca4
 +
 +void main() {
 +  const personal = bool.fromEnvironment('FLCLASH_PERSONAL');
-+  const version = '0.9.7 Fo zza personally';
++  const version = '0.9.7';
 +
 +  test('personal build disables checks even after restoring old settings', () {
 +    final old = Config.realFromJson(null).copyWith(
@@ -965,13 +943,23 @@ index 0000000..6113ca4
 +    await tester.pump();
 +    final l = currentAppLocalizations;
 +    final match = personal ? findsNothing : findsOneWidget;
-+    expect(find.text('v$version'), findsOneWidget);
++    final label = personal ? 'v$version Fo zza personally' : 'v$version';
++    expect(find.text(label), findsOneWidget);
 +    expect(find.text(l.checkUpdate), match);
 +    expect(find.text(l.autoCheckUpdate), match);
 +    expect(find.text(l.updateChannel), match);
 +  });
 +
 +  if (personal) {
++    test('personal label is independent of the upstream release tag', () {
++      const tag = 'v0.9.7-ohos';
++      expect(
++        installedVersionName(version, builtTag: tag),
++        '0.9.7 Fo zza personally',
++      );
++      expect(installedReleaseVersion(version, builtTag: tag).toString(), tag);
++    });
++
 +    test('automatic, manual and developer update actions stay idle', () async {
 +      final container = ProviderContainer();
 +      addTearDown(container.dispose);

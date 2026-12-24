@@ -1,4 +1,4 @@
-name: FlClash OHOS 0.9.7 AI-Guard
+name: FlClash OHOS 0.9.7 Fo zza personally
 on:
   workflow_dispatch: null
   push:
@@ -617,12 +617,13 @@ jobs:
               app = json.loads(z.read("module.json"))["app"]
               print("HAP:", app["bundleName"], app["versionName"], app["versionCode"])
               assert app["bundleName"] == "com.follow.clashzza"
-              assert app["versionName"] == "0.9.7 Fo zza personally"
+              assert app["versionName"] == "0.9.7"
               assert app["versionCode"] == 2026122201
               assert b"com.follow.clashzza" in z.read("ets/widgets.abc")
+              assert b"Fo zza personally" in z.read("libs/arm64-v8a/libapp.so")
           PY
           mkdir -p dist
-          HAP_NAME="FlClash-${VERSION}-AI-Guard-zza-arm64-unsigned.hap"
+          HAP_NAME="FlClash-${BUILD_NAME} Fo zza personally-ohos-AI-Guard-arm64-unsigned.hap"
           CHECKSUMS_NAME="FlClash-${VERSION}-SHA256SUMS"
           cp "$HAP" "dist/$HAP_NAME"
           python3 .github/ohos_tsnet.py verify "dist/$HAP_NAME"
