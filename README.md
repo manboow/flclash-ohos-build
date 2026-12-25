@@ -1,10 +1,19 @@
-# FlClash 鸿蒙个人版 · Fo zza personally
+# FlClash 鸿蒙个人优化版 · Fo zza personally
+
+本项目为基于 FlClash 的非官方个人优化版本（Unofficial Personal Optimized Build），主要面向 HarmonyOS / OpenHarmony。感谢原作者及鸿蒙移植项目的贡献；本项目不代表上游官方，也不由上游维护。
+
+- 原始项目：[chen08209/FlClash](https://github.com/chen08209/FlClash)
+- 直接上游（鸿蒙移植）：[Kepler16f/FlClash-ohos](https://github.com/Kepler16f/FlClash-ohos)
+- 基于上游提交：[178e263](https://github.com/Kepler16f/FlClash-ohos/tree/178e263dd23200ca2ebd667a0f850e8867f6650f)
+- 许可证：[GNU GPL-3.0](LICENSE)，保留原始版权及各第三方组件的许可证声明。
+
+本仓库维护个人修改补丁、构建流程及验证记录，问题请在本仓库反馈；非官方版本的问题请勿直接归责于上游。
 
 [下载个人版 HAP 和完整源码](https://github.com/manboow/flclash-ohos-build/releases/tag/v0.9.7-zza.1) · [第 7 次构建](https://github.com/manboow/flclash-ohos-build/actions/runs/51628042272) · [验证记录](docs/verification.txt)
 
 ## 安装
 
-从私有 Release 下载 `FlClash-0.9.7-Fo-zza-personally-ohos-AI-Guard-arm64-unsigned.hap`。用 HoKit 和自己的开发者账号重签后安装。不要把证书、Profile、订阅地址或节点参数提交到仓库。
+从 Release 下载 `FlClash-0.9.7-Fo-zza-personally-ohos-AI-Guard-arm64-unsigned.hap`。用 HoKit 和自己的开发者账号重签后安装。不要把证书、Profile、订阅地址或节点参数提交到仓库。
 
 | 项目 | 版本信息 |
 | --- | --- |
