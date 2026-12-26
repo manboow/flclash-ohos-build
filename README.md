@@ -1,4 +1,6 @@
-# FlClash 鸿蒙个人优化版 · Fo zza personally
+# FlClash HarmonyOS v0.97-zps-1
+
+个人版自本轮统一采用 `v0.97-zps-N` 命名，末位整数为独立迭代号。本版对应已发布的 `v0.9.7-zza.1`，原 Release 标签、HAP 文件、校验记录与应用内历史版本标识均保留；后续修复从 `v0.97-zps-2` 开始。
 
 本项目为基于 FlClash 的非官方个人优化版本（Unofficial Personal Optimized Build），主要面向 HarmonyOS / OpenHarmony。感谢原作者及鸿蒙移植项目的贡献；本项目不代表上游官方，也不由上游维护。
 
