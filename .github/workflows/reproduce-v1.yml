@@ -1,0 +1,68 @@
+name: Reproduce the V1 long-interval regression
+on:
+  push:
+    branches: [candidate/v0.97-zps-2]
+    paths: [.github/workflows/reproduce-v1.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: '1.100.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d554943177647474be9fe56495cba4fa5e328944
+          path: v1
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Kepler16f/FlClash-ohos
+          ref: 178e263dd23200ca2ebd667a0f850e8867f6650f
+          submodules: recursive
+          path: source
+          persist-credentials: false
+      - name: Restore V1 and add the 60-second regression
+        run: |
+          bash v1/tools/prepare-source.sh source
+          cd source/concord
+          curl --retry 3 -fsSL https://curl.se/ca/cacert-2026-09-25.pem -o assets/ca-certificates.crt
+          echo 'a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505  assets/ca-certificates.crt' | sha256sum -c -
+          rustup toolchain install 1.100.0 --profile minimal
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("crates/group/src/tests/groups.rs")
+          text = path.read_text()
+          start = text.index("async fn guarded_pair_uses_complete_rounds_and_holds_the_backup")
+          end = text.index("    assert_eq!(round(false, true)", start)
+          fixture = text[start:end].replace('interval: 10', 'interval: 60').replace('from_secs(10)', 'from_secs(60)')
+          test = fixture.replace('guarded_pair_uses_complete_rounds_and_holds_the_backup', 'v1_interval_60') + '''
+              assert_eq!(round(false, true).await, "a");
+              assert_eq!(round(false, true).await, "a");
+              assert_eq!(round(false, true).await, "b", "V1 failed to transfer on the third complete round");
+          }
+          '''
+          path.write_text(text + "\n#[tokio::test(start_paused = true)]\n" + test)
+          PY
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: source/concord
+          key: zps2-groups
+      - name: Verify the original case and require the specific V1 assertion failure
+        working-directory: source/concord
+        run: |
+          set -euo pipefail
+          cargo test --locked -p concord-group guarded_pair_uses_complete_rounds_and_holds_the_backup | tee "$RUNNER_TEMP/control"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/control"
+          if cargo test --locked -p concord-group v1_interval_60 > "$RUNNER_TEMP/repro" 2>&1; then
+            cat "$RUNNER_TEMP/repro"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/repro"
+          grep -F 'V1 failed to transfer on the third complete round' "$RUNNER_TEMP/repro"
+          grep -F '0 passed; 1 failed' "$RUNNER_TEMP/repro"
